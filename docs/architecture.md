@@ -72,8 +72,13 @@ journaled and unreadable captures plus its own earlier failures on every call;
 a recovered capture is sealed without a journal and is not revisited. Recovery seals on the
 actor, so concurrent recoveries cannot seal the same capture twice; it only has
 work after an interrupted capture. Storage status uses the
-capacity owner's accounting, initialized from disk at opening and updated by
-writes/removals, rather than recounting the tree on each foreground pass.
+capacity owner's accounting, rather than recounting the tree on each foreground
+pass. Opening starts one off-actor walk for the store's byte count, which results
+and account verification await and a dictation start does not: a capture begun
+before the walk ends is admitted against the bytes written since opening, and
+bytes written during the walk can be counted twice until the store reopens,
+erring toward a fuller store. Writes and removals update the count after that.
+The reader loads its byte count with its catalog before its first operation.
 
 A synthetic measurement with 33 published one-second captures and 32 immutable
 results exercised reopening, recovery, refresh, publication, and the consumer's
@@ -117,6 +122,81 @@ This assumes source distribution remains the only release artifact. Adding a
 binary product would require CI and an unprivileged build stage to prove that
 artifact before publication. Tags remain immutable, and consumers control their
 pins; a library release neither upgrades nor deploys a consuming app.
+
+## Account continuity
+
+A capture must not wait for an explicit decision because the account was
+briefly unverifiable. The store remembers the last verified account in its
+root (`account.json`) with that account's cached profile. Before the first
+verification of a launch, and after `CKAccountChanged` until the store confirms
+the account again, a plan freezes that profile with the expected account instead
+of a session. The capture records it as `expectedAccount` in its local
+`capture.json`, stays in quarantine and reads as `awaitingVerification`. Each
+publication pass verifies the identity first, then assigns sealed captures whose
+expected account matches to that partition and stamps them. A capture whose
+expected account differs from the verified one loses the expectation for good
+and becomes held, so a later return of that account never adopts it silently.
+Only a different account, or a plan made with no known account
+(`DictationPlan(unverifiedProfile:)`), produces a held capture, and held
+captures still need `reconcileHeldCapture`.
+
+`CKAccountChanged` posts for any account status change, and most carry the same
+identity. The store keeps its session, stops stamping new captures and
+re-verifies; only a different identity ends the session and yields nil from
+`accountEvents()`, and a sign-out also forgets the last verified account.
+
+The 0.10 behaviour held every capture made in such a window until someone chose
+Assign, and they accumulated unnoticed. Adopting held captures into whichever account
+verifies next would move audio into the wrong account after an offline account
+switch. The expected account limits adoption to the account this device verified
+last, re-verified before every pass. The field is optional, omitted when nil and
+stripped from published payloads; older versions decode `capture.json` with
+synthesized `Codable`, ignore it and treat the capture as held, as before. If
+CloudKit ever reported a transient different identity, those captures would be
+held for Assign: the old behaviour, not data loss.
+
+## Reader catalog
+
+`DictationArchive` keeps a derived catalog per account partition
+(`catalog.plist`): each capture's result and outbox IDs, whether its original is
+present, and the catalog revision at which that last changed, plus the
+partition's byte count. Every write through the reader runs in a mutation
+scope: the outermost write creates `catalog.dirty`, and the scope's end writes
+the catalog and then removes the marker. `state.json` names the catalog's
+generation. Opening the reader reads nothing; the first call loads the catalog
+off the actor, or rebuilds it with one enumeration when it is missing,
+unreadable, of another format, marked dirty, or of a generation `state.json`
+does not name. Older versions rewrite `state.json` without that unknown key on
+every refresh, so a replica they refreshed is rebuilt. `changes(since:)` returns the entries whose
+revision is above the caller's cursor; a cursor from another generation or ahead
+of the catalog gets every entry, marked complete. `refresh()` writes
+`state.json` only when the change token moved or records arrived, and once when
+it finishes. A record that fails to apply is reported in `problems` by name and
+no longer stops the catch-up or its token. That includes records of a newer,
+unsupported format: a version that adds a format must replay the zone once, or
+fetch the record names kept in `problems`, so replicas that skipped them
+catch up.
+
+Decision, 2026-12-03. The 2026-11-07 decision rejected a persistent index for
+the producer store, which holds one device's captures and pays one scan per
+store lifetime. The reader's replica holds every device's captures, over ten thousand
+in an active library, and consumers recreated the reader on account changes and
+read `entries()` after every refresh: about 2.5 whole-replica reads per refresh,
+plus a byte-count walk at opening that took seconds on a main actor. The catalog is derived data: disk stays authoritative, any doubt rebuilds
+it, and losing it costs one rebuild. The dirty marker and the generation in
+`state.json` give crash and downgrade detection without a journal. The producer
+keeps its in-memory index unchanged. If writers outside the reader ever modify
+a replica, they must remove the catalog or write the dirty marker.
+
+The replica benchmark writes a synthetic partition of 11,000 captures, each
+with one result and a small original, and drives the reader against the fake CloudKit server,
+so cloud round trips are excluded. In a release build on an M6 Mac, the first
+refresh, which rebuilds the catalog, took 1.64 s, and one full read
+(`changes(since: nil)`, what `entries()` cost on every refresh) 1.55 s.
+Reopening the reader and refreshing with an empty delta took 52 ms. A warm
+empty-delta refresh, `publishPendingResults` and `changes(since:)` together took
+a median of 1.7 ms over 20 runs (0.8 ms in an earlier run). Each such cycle
+still makes the zone-change request and the identity checks against CloudKit.
 
 ## Speaker recognition
 
@@ -164,8 +244,11 @@ results can be removed immediately by recovery. Writer-side deletion would race
 result writes and recreate a manifest-less directory.
 
 A completed send's receipt is committed before cancellation is observed, after
-checking the account session. Every following send checks cancellation and
-verifies the account again. Whole-pass account, network, service, rate, quota and
+checking that the session is still current and confirmed. Each pass verifies
+the account identity once, before it adopts or sends anything; every following
+send checks cancellation and the confirmed session without another identity
+round trip, and an account notification during a pass clears that confirmation,
+so the next send stops. Whole-pass account, network, service, rate, quota and
 zone errors throw, so a stopped pass never reclaims originals. Other errors are
 isolated to a capture. Typed cloud and storage failures retain domain and code;
 the package emits no publication logs.
@@ -179,7 +262,19 @@ server delay stops this pass rather than retrying sooner than requested.
 Network-unavailable and profile writes are not retried. Atomic partial failures
 are unwrapped for the requested record so equal-hash conflicts acknowledge an
 already committed write. Hosts own background time across sealing, results and
-publication, and log one bounded summary per non-idle pass.
+publication.
+
+The store owns retries across passes, so no host needs a retry control. A
+failed pass, a failed `refresh()`, or capture failures caused by CloudKit
+schedule the next automatic pass with jittered exponential backoff from 2 s,
+doubling to a 5-minute cap. New captures and results, a successful pass and an
+account notification reset the backoff, and a satisfied network path after an
+unsatisfied one starts the pending pass at once. A server's Retry-After takes
+precedence: new work and a restored network do not shorten it. A signed-out account waits for the next account
+notification instead of retrying. Every pass, requested or automatic, reports
+one `DictationPublicationOutcome` through `publicationOutcomes()`, which hosts
+log. Leaving retries to hosts produced a retry button in one app and none in
+another, and a capture that failed once waited for the next foreground.
 
 The alternative of batching or long-lived CloudKit operations would add partial
 commit and asset-lifetime responsibilities. Existing immutable records and

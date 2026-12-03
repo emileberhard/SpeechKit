@@ -190,7 +190,7 @@ The relay contract:
 ### Swift Package Manager
 
 ```swift
-.package(url: "https://github.com/emileberhard/SpeechKit.git", exact: "0.1.0")
+.package(url: "https://github.com/emileberhard/SpeechKit.git", exact: "0.11.0")
 ```
 
 ### Tuist project usage
@@ -265,7 +265,12 @@ separate local directory per container. The library never chooses a container.
 
 - `DictationLibraryStore` (producer, per app): `refresh()` verifies the iCloud
   account and loads the profile; `makePlan(context:capabilities:)` freezes the
-  verified profile and account session. An app that owns the canonical
+  verified profile and account session. Until the first verification of a
+  launch, and after `CKAccountChanged` until the store confirms the same
+  account again, `makePlan` freezes the last verified account's cached profile
+  instead; such a plan has no `accountSession`, and its capture waits for that
+  account (see `awaitingVerification` below). A device that has never verified
+  an account, or whose account signed out, throws `accountUnavailable`. An app that owns the canonical
   dictionary passes it to `makePlan(context:capabilities:dictionary:)`, which
   freezes it in the same step, so a concurrent refresh cannot replace it.
   `beginCapture(plan:)` rejects a plan from an earlier account session.
@@ -273,19 +278,33 @@ separate local directory per container. The library never chooses a container.
   `AVAudioPCMBuffer`s before provider conversion; `finish()` seals a 48 kHz mono
   Opus CAF (`originalURL`). `addResult(_:)` stores immutable result versions, each
   with the `DictationPlan` it ran under, in the capture's original account
-  partition. `publishPending()` creates deterministic records and is idempotent.
+  partition; it is `async` because it waits for the store's opening byte count.
+  `publishPending()` creates deterministic records and is idempotent.
   Its returned `DictationPublicationStatus` includes `unverifiedCaptureCount`.
+  The store retries publication itself: a failed pass or `refresh()` schedules
+  the next pass with jittered exponential backoff from 2 s to a 5-minute cap,
+  never sooner than CloudKit's Retry-After; new captures, results, success and
+  account notifications reset it, and a restored network path starts a pass at
+  once unless the server asked for the wait.
+  A signed-out account waits for the next account notification. Hosts need no
+  retry control: they observe every pass, requested or automatic, through
+  `publicationOutcomes()` (trigger, duration, status or error, next attempt)
+  and log it.
   The store's read, recovery, publication and release calls share a capture
   index, which the first of them loads off the actor; later calls re-read only
   changed, unsealed or unreadable captures, so `status()`, `heldCaptures()` and
   `recoverInterruptedCaptures()` stay cheap to call on every foreground refresh.
   `entries()` and `heldCaptures()` read manifests off the actor. `recoverInterruptedCaptures()`
   retries unresolved candidates on later calls.
-  `accountEvents()` is the single owner of `CKAccountChanged`. `accountSession()`
+  `accountEvents()` is the single owner of `CKAccountChanged` and yields only
+  when the session changes: a different account or a sign-out. Other
+  notifications keep the session; the store re-confirms the account and
+  publishes without a caller. `accountSession()`
   and `validateAccountSession(_:)` are synchronous and never wait for the
   store's other work; `accountSession()` already returns a session before
   `accountEvents()` delivers it. `DictationPlan.accountSession` is the session
-  a plan and its capture belong to; it is not encoded, so a decoded plan has none. `status().failures`
+  a plan and its capture belong to, or nil for a plan made while the account was
+unconfirmed; it is not encoded, so a decoded plan has none. `status().failures`
   exposes individual recovery/publication failures without blocking healthy captures.
   Profile edits and explicit releases require the editor's frozen account session.
   The containing app updates its local canonical dictionary through `updateDictionarySnapshot`;
@@ -293,11 +312,18 @@ separate local directory per container. The library never chooses a container.
 - Errors: not signed in (`accountUnavailable`), not configured
   (`notConfigured`), cloud failure (`cloudFailure`) and `profileUnavailable` are
   distinct; all errors have user-facing `LocalizedError` text.
-- Unverified plans (`DictationPlan(unverifiedProfile:...)`) are held, never
+- A capture planned against the last verified account records that account
+  locally and reads as `awaitingVerification`: it counts as pending, takes
+  results like a current capture, and publishes after a pass verifies the same
+  account. If a different account is verified first, it becomes held for good.
+  Unverified plans (`DictationPlan(unverifiedProfile:...)`) are held, never
   adopted: `heldCaptures()` lists them (and other-account captures) and
-  `reconcileHeldCapture(id:session:)` is the explicit adoption step.
+  `reconcileHeldCapture(id:session:)` is the explicit adoption step, which needs
+  a confirmed session.
   `ownership(ofCapture:)` tells apps whether a recording ID is a known archive
-  capture (`current`, `otherAccount`, `held`) or `unknown`.
+  capture (`current`, `awaitingVerification`, `otherAccount`, `held`) or
+  `unknown`. `capture(id:)` and `validateCapture(id:)` accept `current` and
+  `awaitingVerification` captures.
 - Unacknowledged originals are never evicted. At the cap `beginCapture` or a
   seal throws `capacityExceeded` and the audio stays. The profile cache and
   release markers are small control metadata written even at the cap, so a full
@@ -312,11 +338,23 @@ separate local directory per container. The library never chooses a container.
   `releasePublishedOriginals(finishedBefore:session:)` is the explicit decision
   path: it releases acknowledged originals on request without that check. CloudKit acknowledgment is not an independent backup. `reseedPublication(session:)` re-uploads retained originals
   after a recognized iCloud key reset.
-- `DictationArchive` (reader and local replica, per account): `refresh()` is a
+- `DictationArchive` (reader and local replica, per account): opening it reads
+  nothing. `refresh()` is a
   metadata-only change-token catch-up (`desiredKeys` excludes the audio asset);
+  a record that is malformed, conflicts with a stored file or has an unsupported
+  version is reported in the returned `problems` by record name without
+  stopping the catch-up, and a later valid version clears it; a release that
+  adds a record format replays the skipped records.
+  `changes(since:)` returns the entries added or changed since a
+  `DictationCatalogCursor` from an earlier call, served from a persisted
+  catalog. Keep the returned cursor (it is `Codable`) and pass it next time;
+  `nil`, a cursor from another catalog generation, or a rebuilt catalog returns
+  every entry with `isComplete` set, which means replace rather than merge.
+  `entries()` is `changes(since: nil).entries`, a full read. Both read their
+  files on the concurrent pool, so a main-actor caller only awaits the delta;
   `original(for:)` downloads and SHA-256-verifies audio on demand;
   `retainAllOriginals()` replicates everything within `capacityBytes` and reports
-  a shortfall; `addResult(_:session:)` durably appends new versions to their frozen
+  a shortfall; `addResult(_:session:)` (`async`) durably appends new versions to their frozen
   account partition, including late results after an account switch.
   `publishPendingResults(session:)` separately uploads that outbox.
   `reseedPublication(session:)` restores retained metadata, versions and audio
@@ -856,6 +894,15 @@ changes to the library store's scheduling or file access:
 
 ```bash
 SPEECHKIT_BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter PublicationBenchmark
+```
+
+The replica benchmark writes a synthetic 11,000-capture reader partition and
+measures the catalog rebuild, one full read, a reopened empty-delta refresh and
+the median warm empty-delta refresh. Run it after changes to the reader's
+catalog or file access:
+
+```bash
+SPEECHKIT_BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter ReplicaBenchmark
 ```
 
 ## Optional speaker recognition
