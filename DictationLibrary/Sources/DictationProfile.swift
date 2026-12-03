@@ -134,7 +134,7 @@ public enum DictationLibraryError: Error, Equatable, Sendable, LocalizedError {
         case .notConfigured: "The dictation library has not been set up yet. Open SpeechKit to configure it."
         case .cloudFailure(let domain, let code): "iCloud could not be reached (\(domain) \(code)). Saved dictations stay on this device and upload later."
         case .storageFailure(let domain, let code): "Dictation storage could not be accessed (\(domain) \(code))."
-        case .capacityExceeded(let limit, let used): "Dictation storage is full (\(used) of \(limit) bytes). Nothing was deleted; free space by releasing uploaded originals or raising the storage limit."
+        case .capacityExceeded(let limit, let used): "Dictation storage is full (\(used) of \(limit) bytes). Nothing was deleted; space frees up automatically as recordings finish uploading to iCloud."
         case .invalidCapture: "This dictation is not in the library."
         case .contentConflict: "A different version of this item already exists. The original was kept."
         case .invalidRecord: "A library record failed verification and was ignored."
@@ -143,7 +143,7 @@ public enum DictationLibraryError: Error, Equatable, Sendable, LocalizedError {
         case .recordingFinished: "This recording has already finished."
         case .cloudOriginalMissing: "iCloud no longer has all of this uploaded recording. Its local original is kept."
         case .cloudDeletedRequiresDecision: "The iCloud library was deleted. The local archive is intact; choose whether to restore it to iCloud."
-        case .heldCapture: "This dictation is held because its account is unverified or different. Review it before it is added to this account."
+        case .heldCapture: "This dictation belongs to a different or unverified iCloud account and stays on this device."
         }
     }
 }
