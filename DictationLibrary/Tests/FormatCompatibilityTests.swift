@@ -18,6 +18,13 @@ import Testing
         let originalByteCount: Int64?
     }
 
+    private struct ReleasedReplicaState: Codable {
+        var token: Data?
+        var lastCatchUpAt: Date?
+        var reachedEnd = false
+        var problems: [String] = []
+    }
+
     @Test func capturesWrittenByReleasedVersionsDecodeAndReencodeUnchanged() throws {
         let stored = Data(#"{"account":{"accountIdentifier":"account-a","epoch":"8F1C2D3E-4B5A-4C6D-8E7F-9A0B1C2D3E4F"},"finishedAt":1800000010,"formatVersion":1,"id":"0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D","interrupted":false,"originalByteCount":10,"originalSHA256":"hash","plan":{"archiveEnabled":true,"cleanupEnabled":true,"context":"chat","dictionary":["Example"],"effectiveModel":"model-a","languages":["sv","en"],"preferredModel":"model-a","providerOptions":{},"thinkingLevel":"low"},"sampleRate":48000,"source":"test","startedAt":1800000000}"#.utf8)
         let capture = try LibraryFiles.decode(DictationCapture.self, from: stored)
@@ -57,5 +64,25 @@ import Testing
         released.expectedAccount = nil
         #expect(try LibraryFiles.encode(local.publishedForm) == LibraryFiles.encode(released))
         #expect(try !String(decoding: LibraryFiles.encode(released), as: UTF8.self).contains("expectedAccount"))
+    }
+
+    @Test func releasedReplicasReadAndRewriteTheNewState() async throws {
+        let directory = try TestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cloud = FakeCloud(profile: TestSupport.profile)
+        let store = try await TestSupport.verifiedStore(directory.appending(path: "producer"), cloud: cloud)
+        _ = try await TestSupport.capture(store: store, plan: store.makePlan(context: .chat, capabilities: TestSupport.capabilities()), seconds: 0.2)
+        try await store.publishPending()
+        let root = directory.appending(path: "archive")
+        let archive = try TestSupport.archive(root, cloud: cloud)
+        try await archive.refresh()
+        let stateURL = LibraryFiles(root: root).partition("account-a").appending(path: "state.json")
+        let state = try LibraryFiles.read(ReleasedReplicaState.self, at: stateURL)
+        #expect(state.reachedEnd)
+        #expect(state.token != nil)
+        try LibraryFiles.write(state, to: stateURL)
+        let reopened = try TestSupport.archive(root, cloud: cloud)
+        #expect(try await reopened.changes(since: archive.changes(since: nil).cursor).isComplete)
+        #expect(try await reopened.refresh().newCaptureCount == 0)
     }
 }

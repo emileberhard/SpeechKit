@@ -19,11 +19,6 @@ final class LibraryCapacity: Sendable {
     private let usage: Mutex<Usage>
     let limit: Int64
 
-    init(limit: Int64, used: Int64) {
-        self.limit = limit
-        usage = Mutex(Usage(measured: used))
-    }
-
     init(limit: Int64) {
         self.limit = limit
         usage = Mutex(Usage(measured: nil))
