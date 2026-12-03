@@ -82,21 +82,3 @@ public enum DictationCaptureOwnership: Equatable, Sendable {
     case otherAccount
     case held
 }
-
-public enum DictationHeldReason: Equatable, Sendable {
-    case unverifiedPlan
-    case otherAccount
-}
-
-public struct DictationHeldCapture: Equatable, Sendable, Identifiable {
-    public var id: UUID { capture.id }
-    public let capture: DictationCapture
-    public let reason: DictationHeldReason
-    public let originalURL: URL?
-}
-
-public struct DictationReleaseReport: Equatable, Sendable {
-    public let releasedCount: Int
-    public let releasedBytes: Int64
-    public let retainedUnpublishedCount: Int
-}

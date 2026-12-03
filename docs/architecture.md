@@ -40,7 +40,7 @@ chunk staging and `entries()` reads run off the actor, and resumed uploads seek
 directly to missing chunks.
 
 Decision, 2026-11-07. Dictation start must not queue behind library
-maintenance. Every publication, status, held-capture, entry and recovery call
+maintenance. Every publication, status, entry and recovery call
 used to enumerate and decode the whole archive synchronously on the actor, so a
 start waited for the scan that follows each dictation. Moving the same scans off
 the actor would keep their cost on every call, several times per refresh. A
@@ -134,26 +134,41 @@ of a session. The capture records it as `expectedAccount` in its local
 `capture.json`, stays in quarantine and reads as `awaitingVerification`. Each
 publication pass verifies the identity first, then assigns sealed captures whose
 expected account matches to that partition and stamps them. A capture whose
-expected account differs from the verified one loses the expectation for good
-and becomes held, so a later return of that account never adopts it silently.
-Only a different account, or a plan made with no known account
-(`DictationPlan(unverifiedProfile:)`), produces a held capture, and held
-captures still need `reconcileHeldCapture`.
+expected account differs from the verified one keeps its expectation, stays
+local and silent, and publishes if that account signs back in.
+
+A capture with neither a stamp nor an expectation is ownerless: a plan made
+with no known account (`DictationPlan(unverifiedProfile:)`), or any capture an
+app recorded before 0.11. The first pass with a confirmed session assigns it to
+that account once it is sealed and its writer has finished, unless a switch
+from a different account is recorded and the capture started before it.
+`account.json` records that switch as `since`: the moment this account was
+first verified after a different one. A sign-out marks the file `signedOut`
+instead of deleting it, so planning forgets the account but the next
+verification can still tell a different account from the same one returning;
+iCloud account switches always pass through a sign-out. Adoption remembers the
+lease's account before it assigns anything, so the switch is recorded even when
+the pass did not go through `refresh()`. Ownerless captures failing the rule
+stay local, are never listed and count only in `heldCaptureCount`.
 
 `CKAccountChanged` posts for any account status change, and most carry the same
 identity. The store keeps its session, stops stamping new captures and
 re-verifies; only a different identity ends the session and yields nil from
 `accountEvents()`, and a sign-out also forgets the last verified account.
 
-The 0.10 behaviour held every capture made in such a window until someone chose
-Assign, and they accumulated unnoticed. Adopting held captures into whichever account
-verifies next would move audio into the wrong account after an offline account
-switch. The expected account limits adoption to the account this device verified
-last, re-verified before every pass. The field is optional, omitted when nil and
-stripped from published payloads; older versions decode `capture.json` with
-synthesized `Codable`, ignore it and treat the capture as held, as before. If
-CloudKit ever reported a transient different identity, those captures would be
-held for Assign: the old behaviour, not data loss.
+Through 0.11 every ownerless capture waited for someone to choose Assign, and
+they accumulated unnoticed; 0.12 removes that and the manual release, so sync
+needs no decisions. Adopting into whichever account verifies next would move
+audio into the wrong account after an account switch; the recorded switch
+bounds that to captures started under the current account. An `account.json`
+written by 0.11 has no `since` and counts as no switch, so captures held under
+0.11 are adopted by the account it last verified. Both new fields are optional
+and local; 0.11 decodes the file with synthesized `Codable` and ignores them,
+treating a signed-out file as the last verified account, which only makes its
+captures wait for that account. `expectedAccount` is optional, omitted when nil
+and stripped from published payloads. If CloudKit ever reported a transient
+different identity, expected captures keep waiting and publish when the real
+identity returns.
 
 ## Reader catalog
 

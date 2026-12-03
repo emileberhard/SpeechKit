@@ -294,9 +294,9 @@ separate local directory per container. The library never chooses a container.
   and log it.
   The store's read, recovery, publication and release calls share a capture
   index, which the first of them loads off the actor; later calls re-read only
-  changed, unsealed or unreadable captures, so `status()`, `heldCaptures()` and
+  changed, unsealed or unreadable captures, so `status()` and
   `recoverInterruptedCaptures()` stay cheap to call on every foreground refresh.
-  `entries()` and `heldCaptures()` read manifests off the actor. `recoverInterruptedCaptures()`
+  `entries()` reads manifests off the actor. `recoverInterruptedCaptures()`
   retries unresolved candidates on later calls.
   `accountEvents()` is the single owner of `CKAccountChanged` and yields only
   when the session changes: a different account or a sign-out. Other
@@ -308,7 +308,7 @@ separate local directory per container. The library never chooses a container.
   a plan and its capture belong to, or nil for a plan made while the account was
 unconfirmed; it is not encoded, so a decoded plan has none. `status().failures`
   exposes individual recovery/publication failures without blocking healthy captures.
-  Profile edits and explicit releases require the editor's frozen account session.
+  Profile edits require the editor's frozen account session.
   The containing app updates its local canonical dictionary through `updateDictionarySnapshot`;
   this changes no CloudKit vocabulary records.
 - Errors: not signed in (`accountUnavailable`), not configured
@@ -317,11 +317,15 @@ unconfirmed; it is not encoded, so a decoded plan has none. `status().failures`
 - A capture planned against the last verified account records that account
   locally and reads as `awaitingVerification`: it counts as pending, takes
   results like a current capture, and publishes after a pass verifies the same
-  account. If a different account is verified first, it becomes held for good.
-  Unverified plans (`DictationPlan(unverifiedProfile:...)`) are held, never
-  adopted: `heldCaptures()` lists them (and other-account captures) and
-  `reconcileHeldCapture(id:session:)` is the explicit adoption step, which needs
-  a confirmed session.
+  account. Under a different account it stays local and publishes if its
+  account signs back in. Captures from unverified plans
+  (`DictationPlan(unverifiedProfile:...)`) and from releases before 0.11 are
+  ownerless: the next pass with a confirmed session assigns them to that account
+  once sealed and finished, unless the device recorded a switch from a different
+  account after the capture started. Until then, adoptable ones read as
+  `awaitingVerification` and count as pending; the rest are held, unlisted and
+  counted in `heldCaptureCount` (ownerless ones also in `unverifiedCaptureCount`).
+  Nothing needs a manual decision.
   `ownership(ofCapture:)` tells apps whether a recording ID is a known archive
   capture (`current`, `awaitingVerification`, `otherAccount`, `held`) or
   `unknown`. `capture(id:)` and `validateCapture(id:)` accept `current` and
@@ -332,13 +336,13 @@ unconfirmed; it is not encoded, so a decoded plan has none. `status().failures`
   store can still refresh and free space. `publishPending()`
   releases the current account's oldest originals whose records are all
   acknowledged by CloudKit until the store is at most half full, or until only
-  unacknowledged, held and other-account audio remains. It first fetches each
+  unacknowledged, held and other-account audio remains; this is the only
+  release path. It first fetches each
   candidate's capture and chunk record metadata; an original CloudKit no longer
   fully holds is kept and reported in `status().failures`; a failed fetch keeps
   every original and reports the oldest candidate for that pass. An acknowledged capture's `originalURL` can
-  therefore disappear at any later publication.
-  `releasePublishedOriginals(finishedBefore:session:)` is the explicit decision
-  path: it releases acknowledged originals on request without that check. CloudKit acknowledgment is not an independent backup. `reseedPublication(session:)` re-uploads retained originals
+  therefore disappear at any later publication. CloudKit acknowledgment is not
+  an independent backup. `reseedPublication(session:)` re-uploads retained originals
   after a recognized iCloud key reset.
 - `DictationArchive` (reader and local replica, per account): opening it reads
   nothing. `refresh()` is a

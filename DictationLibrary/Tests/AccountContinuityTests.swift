@@ -23,7 +23,6 @@ import Testing
         let waiting = try await relaunched.status()
         #expect(waiting.pendingCaptureCount == 1)
         #expect(waiting.heldCaptureCount == 0)
-        #expect(try await relaunched.heldCaptures().isEmpty)
         await #expect(throws: DictationLibraryError.accountUnavailable) { try await relaunched.publishPending() }
 
         await cloud.failAccount(nil)
@@ -38,7 +37,7 @@ import Testing
         #expect(!keys.contains("account"))
     }
 
-    @Test func aDifferentAccountHoldsTheCaptureEvenAfterTheExpectedAccountReturns() async throws {
+    @Test func anExpectedCaptureWaitsUnderAnotherAccountAndPublishesWhenItsAccountReturns() async throws {
         let directory = try TestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let cloud = FakeCloud(profile: TestSupport.profile)
@@ -54,20 +53,21 @@ import Testing
         let mismatched = try await store.status()
         #expect(mismatched.heldCaptureCount == 1)
         #expect(mismatched.unverifiedCaptureCount == 1)
-        #expect(try await store.heldCaptures().map(\.reason) == [.unverifiedPlan])
+        #expect(try await store.ownership(ofCapture: capture.id) == .held)
+        let underB = try await store.publishPending()
+        #expect(underB.failures.isEmpty)
         _ = try await store.publishPending()
         #expect(await cloud.createCount == 0)
+        #expect(try await store.entries().isEmpty)
         let quarantined = try LibraryFiles.read(DictationCapture.self, at: LibraryFiles(root: directory).folder(capture.id, account: nil).appending(path: "capture.json"))
-        #expect(quarantined.expectedAccount == nil)
+        #expect(quarantined.expectedAccount == "account-a")
 
         await cloud.setAccount("account-a")
         await #expect(throws: DictationLibraryError.accountChanged) { try await store.refresh() }
         _ = try await store.refresh()
+        #expect(try await store.ownership(ofCapture: capture.id) == .awaitingVerification)
         _ = try await store.publishPending()
-        #expect(await cloud.createCount == 0)
-        #expect(try await store.ownership(ofCapture: capture.id) == .held)
-        try await store.reconcileHeldCapture(id: capture.id, session: #require(store.accountSession()))
-        _ = try await store.publishPending()
+        #expect(try await store.ownership(ofCapture: capture.id) == .current)
         #expect(await cloud.records.keys.contains(DictationLibrarySchema.captureName(capture.id)))
     }
 
@@ -119,7 +119,6 @@ import Testing
         for id in [late.id, unconfirmed.id] {
             #expect(try await store.ownership(ofCapture: id) == .awaitingVerification)
         }
-        await #expect(throws: DictationLibraryError.accountUnavailable) { try await store.reconcileHeldCapture(id: late.id, session: lease) }
         let waiting = try await store.status()
         #expect(waiting.pendingCaptureCount == 3)
         #expect(waiting.heldCaptureCount == 0)

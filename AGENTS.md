@@ -65,13 +65,19 @@ credentials, personal configuration, raw provider output or recordings.
   CloudKit container and an isolated local directory. Account changes never
   adopt another account's captures. A capture planned while the account is
   unconfirmed records the last verified account as `expectedAccount` and is
-  assigned only after a pass re-verifies that same account; any other verified
-  account holds it for good. Code never assigns held captures; only
-  `reconcileHeldCapture` does. `CKAccountChanged` alone never ends a session. Each publication pass releases the current
+  assigned only after a pass re-verifies that same account; under any other
+  account it stays local and keeps waiting. A capture with neither stamp nor
+  expectation (an unverified plan, or any capture from before 0.11) is assigned
+  to the confirmed account by the next pass once sealed and its writer finished,
+  unless `account.json` records a switch from a different account (`since`,
+  kept across sign-out) after the capture started; those stay local and
+  unlisted. There is no manual assignment or release API. `CKAccountChanged`
+  alone never ends a session. Each publication pass releases the current
   account's oldest fully acknowledged originals until the store is at most half
-  full, so capture never stops for audio CloudKit already holds. Unacknowledged,
-  held and other-account originals are never released, and an original is
-  released only after CloudKit confirms its capture and chunk records.
+  full, so capture never stops for audio CloudKit already holds; this is the
+  only release path. Unacknowledged, held and other-account originals are never
+  released, and an original is released only after CloudKit confirms its
+  capture and chunk records.
 - Pending captures are sealed, unpublished and owned by, or awaiting, the
   current account; status and publication share that predicate. Each pass recovers interrupted
   captures before verifying its account, then publishes newest first, chunks
@@ -123,6 +129,10 @@ credentials, personal configuration, raw provider output or recordings.
   drop a label under 1 s when the user is also recognized.
   Callers own transport wait budgets; every attempted labelled check reports its
   elapsed time and timeout keeps everyone's text.
+- Whatever the package can do automatically (sync, ownership, uploads,
+  storage, retries) happens without a host control. The only user decisions
+  are the profile's `archiveEnabled`, Transcribe Again and restoring after an
+  intentional iCloud deletion; add no API that asks for another.
 - Tests use Swift Testing and synthetic inputs. Default tests stay offline;
   optional paid suites use environment-provided router or relay access. Audio
   fixtures and diagnostics are local and ignored. Do not publish transcripts.
