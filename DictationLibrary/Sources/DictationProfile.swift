@@ -41,7 +41,16 @@ public struct DictationCapabilities: Sendable {
 }
 
 public struct DictationPlan: Codable, Equatable, Sendable {
-    public private(set) var accountSession: DictationAccountSession?
+    enum Owner: Equatable, Sendable {
+        case session(DictationAccountSession)
+        case expected(String)
+        case unverified
+    }
+
+    private(set) var owner: Owner = .unverified
+    public var accountSession: DictationAccountSession? {
+        if case .session(let session) = owner { session } else { nil }
+    }
     public let context: DictationContext
     public let archiveEnabled: Bool
     public let preferredModel: String
@@ -65,11 +74,11 @@ public struct DictationPlan: Codable, Equatable, Sendable {
     }
 
     public init(unverifiedProfile profile: DictationProfile, context: DictationContext, capabilities: DictationCapabilities) {
-        self.init(profile: profile, context: context, capabilities: capabilities, accountSession: nil)
+        self.init(profile: profile, context: context, capabilities: capabilities, owner: .unverified)
     }
 
-    init(profile: DictationProfile, context: DictationContext, capabilities: DictationCapabilities, accountSession: DictationAccountSession?) {
-        self.accountSession = accountSession
+    init(profile: DictationProfile, context: DictationContext, capabilities: DictationCapabilities, owner: Owner) {
+        self.owner = owner
         self.context = context
         archiveEnabled = profile.archiveEnabled
         preferredModel = profile.preferredModel

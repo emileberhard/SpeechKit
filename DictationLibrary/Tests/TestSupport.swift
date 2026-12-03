@@ -1,6 +1,7 @@
 import AVFAudio
 import CloudKit
 import Foundation
+import Synchronization
 @testable import DictationLibrary
 
 actor FakeCloud: LibraryCloud {
@@ -22,6 +23,7 @@ actor FakeCloud: LibraryCloud {
     private var failAfterSavingRecord: String?
     private var missingCheckFails = false
     private var createFailure: CKError?
+    private var accountFailure: CKError?
     private var heldCreateName: String?
     private var heldCreate: CheckedContinuation<Void, Never>?
     private var createHeldStarted: CheckedContinuation<Void, Never>?
@@ -36,6 +38,8 @@ actor FakeCloud: LibraryCloud {
     func createdNames() -> [String] { log }
 
     func setAccount(_ value: String?) { account = value }
+    func failAccount(_ error: CKError?) { accountFailure = error }
+    func modifyRecord(_ record: CKRecord) { records[record.recordID.recordName] = record; log.append(record.recordID.recordName) }
     func setProfile(_ value: DictationProfile?) { profileValue = value }
     func failProfile(_ value: Bool) { profileFailure = value }
     func deleteZone() { zoneMissing = true; records = [:]; log = [] }
@@ -43,7 +47,10 @@ actor FakeCloud: LibraryCloud {
     func failAfterSavingRecord(named name: String) { failAfterSavingRecord = name }
     func replaceRecord(_ record: CKRecord) { records[record.recordID.recordName] = record }
 
-    func accountIdentifier() async throws -> String? { account }
+    func accountIdentifier() async throws -> String? {
+        if let accountFailure { throw accountFailure }
+        return account
+    }
 
     func profile() async throws -> DictationProfile? {
         if profileFailure { throw CKError(.networkUnavailable) }
@@ -147,8 +154,8 @@ enum TestSupport {
         return url
     }
 
-    static func store(_ directory: URL, cloud: FakeCloud, capacity: Int64 = 256 * 1_024 * 1_024, chunkBytes: Int = 16 * 1_024) throws -> DictationLibraryStore {
-        try DictationLibraryStore(directory: directory, source: "test", capacityBytes: capacity, cloud: cloud, chunkBytes: chunkBytes)
+    static func store(_ directory: URL, cloud: FakeCloud, capacity: Int64 = 256 * 1_024 * 1_024, chunkBytes: Int = 16 * 1_024, schedule: PublicationSchedule? = nil) throws -> DictationLibraryStore {
+        try DictationLibraryStore(directory: directory, source: "test", capacityBytes: capacity, cloud: cloud, chunkBytes: chunkBytes, schedule: schedule)
     }
 
     static func archive(_ directory: URL, cloud: FakeCloud, capacity: Int64 = 256 * 1_024 * 1_024) throws -> DictationArchive {
@@ -191,5 +198,34 @@ enum TestSupport {
 
     static func result(for capture: DictationCapture, text: String = "hello", kind: DictationResultKind = .providerOutput, id: UUID = UUID()) -> DictationResultVersion {
         DictationResultVersion(id: id, captureID: capture.id, createdAt: Date(timeIntervalSince1970: 1_800_000_000), kind: kind, text: text, model: "model-a", contextWasUsed: false, parentResultID: nil, plan: capture.plan)
+    }
+}
+
+final class ManualSleeper: Sendable {
+    private let state = Mutex<(requests: [Duration], released: Int)>(([], 0))
+
+    var requests: [Duration] { state.withLock { $0.requests } }
+
+    func sleep(_ delay: Duration) async throws {
+        let ticket = state.withLock { state in
+            state.requests.append(delay)
+            return state.requests.count
+        }
+        while state.withLock({ $0.released < ticket }) {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+    }
+
+    func releaseAll() {
+        state.withLock { $0.released = $0.requests.count }
+    }
+
+    func waitForRequests(_ count: Int) async throws -> [Duration] {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while requests.count < count {
+            guard ContinuousClock.now < deadline else { throw CancellationError() }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        return requests
     }
 }

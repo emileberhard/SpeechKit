@@ -10,44 +10,66 @@ public struct IncompleteLibraryCapture: Error, Sendable {
 }
 
 final class LibraryCapacity: Sendable {
-    private let used: Mutex<Int64>
+    private struct Usage {
+        var measured: Int64?
+        var delta: Int64 = 0
+        var total: Int64 { (measured ?? 0) + delta }
+    }
+
+    private let usage: Mutex<Usage>
     let limit: Int64
 
     init(limit: Int64, used: Int64) {
         self.limit = limit
-        self.used = Mutex(used)
+        usage = Mutex(Usage(measured: used))
     }
 
-    var usedBytes: Int64 { used.withLock { $0 } }
+    init(limit: Int64) {
+        self.limit = limit
+        usage = Mutex(Usage(measured: nil))
+    }
+
+    var usedBytes: Int64 { usage.withLock { $0.total } }
+    var isMeasured: Bool { usage.withLock { $0.measured != nil } }
+
+    func measured(_ bytes: Int64) {
+        usage.withLock { if $0.measured == nil { $0.measured = bytes } }
+    }
 
     func reserve(_ count: Int64) throws {
-        try used.withLock { used in
-            guard count >= 0, count <= limit - used else { throw DictationLibraryError.capacityExceeded(limit: limit, used: used) }
-            used += count
+        try usage.withLock { usage in
+            guard count >= 0, count <= limit - usage.total else { throw DictationLibraryError.capacityExceeded(limit: limit, used: usage.total) }
+            usage.delta += count
         }
     }
 
     func requireHeadroom(_ count: Int64) throws {
-        try used.withLock { used in
-            guard count <= limit - used else { throw DictationLibraryError.capacityExceeded(limit: limit, used: used) }
+        try usage.withLock { usage in
+            guard count <= limit - usage.total else { throw DictationLibraryError.capacityExceeded(limit: limit, used: usage.total) }
         }
     }
 
-    func release(_ count: Int64) { used.withLock { $0 -= count } }
+    func release(_ count: Int64) { usage.withLock { $0.delta -= count } }
 
-    func write<T: Encodable>(_ value: T, to url: URL) throws {
+    func grow(_ count: Int64) { usage.withLock { $0.delta += count } }
+
+    @discardableResult func write<T: Encodable>(_ value: T, to url: URL) throws -> Int64 {
         try write(LibraryFiles.encode(value), to: url)
     }
 
-    func write(_ bytes: Data, to url: URL) throws {
+    @discardableResult func write(_ bytes: Data, to url: URL) throws -> Int64 {
         try write(bytes, to: url, reserving: reserve)
     }
 
-    func writeBeyondLimit<T: Encodable>(_ value: T, to url: URL) throws {
-        try write(LibraryFiles.encode(value), to: url) { count in used.withLock { $0 += count } }
+    @discardableResult func writeBeyondLimit<T: Encodable>(_ value: T, to url: URL) throws -> Int64 {
+        try writeBeyondLimit(LibraryFiles.encode(value), to: url)
     }
 
-    private func write(_ bytes: Data, to url: URL, reserving reserve: (Int64) throws -> Void) throws {
+    @discardableResult func writeBeyondLimit(_ bytes: Data, to url: URL) throws -> Int64 {
+        try write(bytes, to: url, reserving: grow)
+    }
+
+    private func write(_ bytes: Data, to url: URL, reserving reserve: (Int64) throws -> Void) throws -> Int64 {
         try RecordingFileSystem.createProtectedDirectory(url.deletingLastPathComponent())
         let previous = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
         let increase = Int64(bytes.count) - previous
@@ -58,13 +80,15 @@ final class LibraryCapacity: Sendable {
             throw error
         }
         if increase < 0 { release(-increase) }
+        return increase
     }
 
-    func remove(_ url: URL) throws {
+    @discardableResult func remove(_ url: URL) throws -> Int64 {
         let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey])
         let bytes = values?.isDirectory == true ? try LibraryFiles(root: url).usedBytes() : Int64(values?.fileSize ?? 0)
         try RecordingFileSystem.remove(url)
         release(bytes)
+        return bytes
     }
 }
 
