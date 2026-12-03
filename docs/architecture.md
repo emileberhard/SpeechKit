@@ -170,8 +170,8 @@ does not name. Older versions rewrite `state.json` without that unknown key on
 every refresh, so a replica they refreshed is rebuilt. `changes(since:)` returns the entries whose
 revision is above the caller's cursor; a cursor from another generation or ahead
 of the catalog gets every entry, marked complete. `refresh()` writes
-`state.json` only when the change token moved or records arrived, and once when
-it finishes. A record that fails to apply is reported in `problems` by name and
+`state.json` only when the change token moved, records arrived or skipped
+records were retried, and once when it finishes. A record that fails to apply is reported in `problems` by name and
 no longer stops the catch-up or its token. Skipped records are retried once per
 launch: each reader instance's first refresh of a partition fetches every
 record named in `problems` by ID and applies it again, so a record a newer

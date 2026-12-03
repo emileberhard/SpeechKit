@@ -285,9 +285,9 @@ separate local directory per container. The library never chooses a container.
   failed profile fetch (even when the cached profile was served), schedules the
   next pass with jittered exponential backoff from 2 s to a 5-minute cap, never
   sooner than CloudKit's Retry-After, and that pass fetches the profile again;
-  new captures, results, success and account notifications reset it, and a
-  restored network path starts a pass at once unless the server asked for the
-  wait.
+  new captures, results, a successful pass with a fetched profile and account
+  notifications reset it, and a restored network path starts a pass at once
+  unless the server asked for the wait.
   A signed-out account waits for the next account notification. Hosts need no
   retry control: they observe every pass, requested or automatic, through
   `publicationOutcomes()` (trigger, duration, status or error, next attempt)
