@@ -439,6 +439,13 @@ for recording in try await store.recordings() {
 // Delete receipts whose recording started more than maximumAge ago.
 ```
 
+A recording whose transcription failed retries on its own:
+`DictationRetrySchedule.delay(afterFailures:)` returns 10 s, 30 s, 1 min, 5 min
+and 10 min after the first through fifth failure, each counted from that
+failure, and nil after the fifth retry fails. Hosts run at most one attempt per
+recording, skip failures a retry cannot fix (no audio, a signed-out account) and
+keep their manual retry available throughout.
+
 The contract:
 
 - **Audio thread.** `append(_:)` is synchronous, never throws, and is safe to
