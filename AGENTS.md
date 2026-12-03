@@ -79,7 +79,8 @@ credentials, personal configuration, raw provider output or recordings.
   successful send, persist its receipt even if cancelled, fenced by the account.
   Pass-wide CloudKit/account failures stop publication and reclamation; other
   errors remain typed capture failures. The store owns retries between passes
-  (2 s to 5 min backoff, Retry-After first) and reports every pass through
+  (2 s to 5 min backoff, Retry-After first), including re-fetching a profile
+  the current session failed to fetch, and reports every pass through
   `publicationOutcomes()`; hosts own logs and background execution and need no
   retry control.
   Empty finished captures with results remain available to late writers in the

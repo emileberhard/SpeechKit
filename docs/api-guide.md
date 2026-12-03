@@ -281,11 +281,13 @@ separate local directory per container. The library never chooses a container.
   partition; it is `async` because it waits for the store's opening byte count.
   `publishPending()` creates deterministic records and is idempotent.
   Its returned `DictationPublicationStatus` includes `unverifiedCaptureCount`.
-  The store retries publication itself: a failed pass or `refresh()` schedules
-  the next pass with jittered exponential backoff from 2 s to a 5-minute cap,
-  never sooner than CloudKit's Retry-After; new captures, results, success and
-  account notifications reset it, and a restored network path starts a pass at
-  once unless the server asked for the wait.
+  The store retries publication itself: a failed pass or `refresh()`, or a
+  failed profile fetch (even when the cached profile was served), schedules the
+  next pass with jittered exponential backoff from 2 s to a 5-minute cap, never
+  sooner than CloudKit's Retry-After, and that pass fetches the profile again;
+  new captures, results, success and account notifications reset it, and a
+  restored network path starts a pass at once unless the server asked for the
+  wait.
   A signed-out account waits for the next account notification. Hosts need no
   retry control: they observe every pass, requested or automatic, through
   `publicationOutcomes()` (trigger, duration, status or error, next attempt)

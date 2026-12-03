@@ -265,16 +265,21 @@ already committed write. Hosts own background time across sealing, results and
 publication.
 
 The store owns retries across passes, so no host needs a retry control. A
-failed pass, a failed `refresh()`, or capture failures caused by CloudKit
-schedule the next automatic pass with jittered exponential backoff from 2 s,
-doubling to a 5-minute cap. New captures and results, a successful pass and an
-account notification reset the backoff, and a satisfied network path after an
-unsatisfied one starts the pending pass at once. A server's Retry-After takes
-precedence: new work and a restored network do not shorten it. A signed-out account waits for the next account
-notification instead of retrying. Every pass, requested or automatic, reports
-one `DictationPublicationOutcome` through `publicationOutcomes()`, which hosts
-log. Leaving retries to hosts produced a retry button in one app and none in
-another, and a capture that failed once waited for the next foreground.
+failed pass, a failed `refresh()`, capture failures caused by CloudKit, and a
+profile the store could not fetch for the current session (even when a refresh
+served the cached profile instead) each schedule the next automatic pass, with
+jittered exponential backoff from 2 s doubling to a 5-minute cap. That pass
+resolves the account and fetches the profile again whenever the session is
+missing, unconfirmed or still lacks a fetched profile. New captures and
+results, a successful pass with a fetched profile and an account notification
+reset the backoff, and a satisfied network path after an unsatisfied one starts
+the pending pass at once. A server's Retry-After takes precedence: new work and
+a restored network do not shorten it. A signed-out account waits for the next
+account notification instead of retrying. Every pass, requested or automatic,
+reports one `DictationPublicationOutcome` through `publicationOutcomes()`,
+which hosts log. Leaving retries to hosts produced a retry button in one app
+and none in another, and a capture that failed once waited for the next
+foreground.
 
 The alternative of batching or long-lived CloudKit operations would add partial
 commit and asset-lifetime responsibilities. Existing immutable records and

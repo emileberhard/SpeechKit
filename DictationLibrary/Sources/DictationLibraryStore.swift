@@ -113,6 +113,7 @@ public actor DictationLibraryStore {
     private let measurement: Task<Void, any Error>
     private let schedule: PublicationSchedule?
     private var confirmed = false
+    private var profileFetched = false
     private var confirmation = 0
     private var lastVerified: String?
     private var awaitingAccountNotification = false
@@ -192,6 +193,7 @@ public actor DictationLibraryStore {
     func accountStatusDidChange() {
         confirmation += 1
         confirmed = false
+        profileFetched = false
         awaitingAccountNotification = false
         retryAttempt = 0
         guard schedule != nil else { return }
@@ -204,6 +206,7 @@ public actor DictationLibraryStore {
         let hadSession = session != nil
         session = nil
         confirmed = false
+        profileFetched = false
         profile = .unverified
         retryAttempt = 0
         if hadSession { for observer in observers.values { observer.yield(nil) } }
@@ -226,11 +229,18 @@ public actor DictationLibraryStore {
     private var owner: String? { session?.accountIdentifier ?? lastVerified }
 
     @discardableResult public func refresh() async throws -> DictationProfileSnapshot? {
-        do { return try await resolve() }
-        catch {
-            if !(error is CancellationError), retryTask == nil, !publishing { _ = scheduleRetry() }
+        do {
+            let snapshot = try await resolve()
+            if !profileFetched { scheduleRetryUnlessPending() }
+            return snapshot
+        } catch {
+            if !(error is CancellationError) { scheduleRetryUnlessPending() }
             throw error
         }
+    }
+
+    private func scheduleRetryUnlessPending() {
+        if retryTask == nil, !publishing { _ = scheduleRetry() }
     }
 
     private func resolveAccount() async throws {
@@ -275,6 +285,7 @@ public actor DictationLibraryStore {
             do { value = try await cloud.profile() }
             catch {
                 guard generation == epoch, session?.accountIdentifier == account else { throw DictationLibraryError.accountChanged }
+                profileFetched = false
                 let failure = cloudError(error)
                 if case .ready(let cached) = profile, cached.accountIdentifier == account { return cached }
                 throw failure
@@ -287,6 +298,7 @@ public actor DictationLibraryStore {
                 accountDidChange()
                 throw DictationLibraryError.accountChanged
             }
+            profileFetched = attempt == confirmation
             if revision != profileRevision {
                 if case .ready(let snapshot) = profile { return snapshot }
                 if case .absent = profile { return nil }
@@ -876,7 +888,7 @@ public actor DictationLibraryStore {
         defer { publishing = false }
         let start = ContinuousClock.now
         do {
-            if resolvingAccount, session == nil || !confirmed { try await resolveAccount() }
+            if resolvingAccount, session == nil || !confirmed || !profileFetched { try await resolveAccount() }
             let status = try await publishPasses()
             settle(trigger, since: start, .success(status))
             return status
@@ -892,7 +904,7 @@ public actor DictationLibraryStore {
         var failure: DictationLibraryError?
         switch result {
         case .success(let status):
-            if status.failures.contains(where: { if case .cloudFailure = $0.error { true } else { false } }) {
+            if !profileFetched || status.failures.contains(where: { if case .cloudFailure = $0.error { true } else { false } }) {
                 nextAttempt = scheduleRetry()
             } else {
                 retryAttempt = 0

@@ -120,6 +120,56 @@ import Testing
         #expect(try await store.ownership(ofCapture: capture.id) == .current)
     }
 
+    @Test func aFailedFirstProfileFetchIsRetriedUntilPlansCarryTheSession() async throws {
+        let directory = try TestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sleeper = ManualSleeper()
+        let schedule = PublicationSchedule(sleep: { try await sleeper.sleep($0) }, jitter: { 1 }, networkPaths: { AsyncStream { _ in } })
+        let cloud = FakeCloud(profile: TestSupport.profile)
+        await cloud.failProfile(true)
+        let store = try TestSupport.store(directory, cloud: cloud, schedule: schedule)
+        var outcomes = await store.publicationOutcomes().makeAsyncIterator()
+        await #expect(throws: DictationLibraryError.cloudFailure(domain: CKErrorDomain, code: CKError.networkUnavailable.rawValue)) { try await store.refresh() }
+        let lease = try #require(store.accountSession())
+        await #expect(throws: DictationLibraryError.profileUnavailable) { try await store.makePlan(context: .chat, capabilities: TestSupport.capabilities()) }
+        #expect(try await sleeper.waitForRequests(1) == [.seconds(2)])
+
+        await cloud.failProfile(false)
+        sleeper.releaseAll()
+        let retried = try #require(await outcomes.next())
+        #expect(retried.trigger == .retry)
+        #expect(retried.error == nil)
+        #expect(retried.nextAttempt == nil)
+        let plan = try await store.makePlan(context: .chat, capabilities: TestSupport.capabilities())
+        #expect(plan.accountSession == lease)
+    }
+
+    @Test func aCachedProfileServedAfterAFailedFetchIsReplacedByTheRetry() async throws {
+        let directory = try TestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sleeper = ManualSleeper()
+        let schedule = PublicationSchedule(sleep: { try await sleeper.sleep($0) }, jitter: { 1 }, networkPaths: { AsyncStream { _ in } })
+        let cloud = FakeCloud(profile: TestSupport.profile)
+        let store = try TestSupport.store(directory, cloud: cloud, schedule: schedule)
+        _ = try await store.refresh()
+        var outcomes = await store.publicationOutcomes().makeAsyncIterator()
+        var updated = TestSupport.profile
+        updated.dictionary = ["Updated"]
+        await cloud.setProfile(updated)
+        await cloud.failProfile(true)
+        #expect(try await store.refresh()?.profile == TestSupport.profile)
+        #expect(try await sleeper.waitForRequests(1) == [.seconds(2)])
+
+        await cloud.failProfile(false)
+        sleeper.releaseAll()
+        let retried = try #require(await outcomes.next())
+        #expect(retried.trigger == .retry)
+        #expect(retried.nextAttempt == nil)
+        guard case .ready(let snapshot) = await store.profileState() else { Issue.record("profile should be ready"); return }
+        #expect(snapshot.profile == updated)
+        #expect(try await store.makePlan(context: .chat, capabilities: TestSupport.capabilities()).dictionary == ["Updated"])
+    }
+
     @Test func signedOutAccountsWaitForTheNextNotificationInsteadOfRetrying() async throws {
         let directory = try TestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
