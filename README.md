@@ -10,7 +10,7 @@ The optional `SpeakerRecognition` product adds device-local speaker recognition.
 Requires Swift 6.4, iOS 26 or macOS 26. Add this Swift package:
 
 ```swift
-.package(url: "https://github.com/emileberhard/SpeechKit.git", exact: "0.11.0")
+.package(url: "https://github.com/emileberhard/SpeechKit.git", exact: "0.12.0")
 ```
 
 Link `SpeechKit`, `DictationLibrary` for its archive, and `SpeakerRecognition`
