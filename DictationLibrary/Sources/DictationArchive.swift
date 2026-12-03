@@ -129,6 +129,7 @@ public actor DictationArchive {
     private var catalogs: [String: ArchiveCatalog] = [:]
     private var catalogLoad: Task<LoadedCatalogs, any Error>?
     private var mutations: [String: Int] = [:]
+    private var recoveredPartitions: Set<String> = []
 
     public init(directory: URL, capacityBytes: Int64, containerIdentifier: String) throws {
         try self.init(directory: directory, capacityBytes: capacityBytes, cloud: CloudKitLibraryCloud(containerIdentifier: containerIdentifier))
@@ -154,6 +155,12 @@ public actor DictationArchive {
         var mutating = false
         defer { if mutating { endMutation(partition) } }
         do {
+            if !recoveredPartitions.contains(partition.lastPathComponent) {
+                let recovered = try await recoverProblems(&state, in: partition, account: account)
+                newCaptures += recovered.captures
+                newResults += recovered.results
+                recoveredPartitions.insert(partition.lastPathComponent)
+            }
             while true {
                 let page: LibraryCloudPage
                 do { page = try await cloud.changes(since: state.token, desiredKeys: DictationLibrarySchema.metadataKeys) }
@@ -168,17 +175,10 @@ public actor DictationArchive {
                     mutating = true
                 }
                 for record in page.records {
-                    let name = record.recordID.recordName
-                    do {
-                        switch try apply(record, in: partition) {
-                        case .newCapture: newCaptures += 1
-                        case .newResult: newResults += 1
-                        case .ignored, .unchanged: break
-                        }
-                        state.problems.removeAll { $0.hasPrefix("\(name) ") }
-                    } catch let problem as RecordProblem {
-                        state.problems.removeAll { $0.hasPrefix("\(name) ") }
-                        state.problems.append("\(name) \(problem.kind)")
+                    switch try applyIsolated(record, in: partition, problems: &state.problems) {
+                    case .newCapture?: newCaptures += 1
+                    case .newResult?: newResults += 1
+                    case .ignored?, .unchanged?, nil: break
                     }
                 }
                 deletions += page.deletedCount
@@ -526,6 +526,40 @@ public actor DictationArchive {
 
     private struct RecordProblem: Error {
         let kind: String
+    }
+
+    private func recoverProblems(_ state: inout State, in partition: URL, account: String) async throws -> (captures: Int, results: Int) {
+        let names = Set(state.problems.compactMap { $0.split(separator: " ", maxSplits: 1).first.map(String.init) }).sorted()
+        guard !names.isEmpty else { return (0, 0) }
+        let ids = names.map { CKRecord.ID(recordName: $0, zoneID: DictationLibrarySchema.zone) }
+        let fetched = try await cloud.records(ids, desiredKeys: DictationLibrarySchema.metadataKeys)
+        guard try await cloud.accountIdentifier() == account else { throw DictationLibraryError.accountChanged }
+        try beginMutation(partition)
+        defer { endMutation(partition) }
+        var recovered = (captures: 0, results: 0)
+        for id in ids {
+            guard let record = fetched[id] else {
+                state.problems.removeAll { $0.hasPrefix("\(id.recordName) ") }
+                continue
+            }
+            switch try applyIsolated(record, in: partition, problems: &state.problems) {
+            case .newCapture?: recovered.captures += 1
+            case .newResult?: recovered.results += 1
+            case .ignored?, .unchanged?, nil: break
+            }
+        }
+        try writeState(state, in: partition)
+        return recovered
+    }
+
+    private func applyIsolated(_ record: CKRecord, in partition: URL, problems: inout [String]) throws -> Applied? {
+        let name = record.recordID.recordName
+        problems.removeAll { $0.hasPrefix("\(name) ") }
+        do { return try apply(record, in: partition) }
+        catch let problem as RecordProblem {
+            problems.append("\(name) \(problem.kind)")
+            return nil
+        }
     }
 
     private func apply(_ record: CKRecord, in partition: URL) throws -> Applied {

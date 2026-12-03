@@ -79,6 +79,30 @@ import Testing
         #expect(try Data(contentsOf: kept) == stored)
     }
 
+    @Test func recordsSkippedAsProblemsAreRecoveredByTheNextLaunch() async throws {
+        let fixture = try await Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let name = DictationLibrarySchema.captureName(fixture.capture.id)
+        let valid = try #require(await fixture.cloud.records[name])
+        await fixture.cloud.replaceRecord(CKRecord(recordType: valid.recordType, recordID: valid.recordID))
+        #expect(try await fixture.archive.refresh().problems == ["\(name) invalidRecord"])
+        let cursor = try await fixture.archive.changes(since: nil).cursor
+        await fixture.cloud.replaceRecord(valid)
+        let sameLaunch = try await fixture.archive.refresh()
+        #expect(sameLaunch.problems == ["\(name) invalidRecord"])
+        #expect(try await fixture.archive.changes(since: cursor).entries.isEmpty)
+
+        let relaunched = try TestSupport.archive(fixture.directory.appending(path: "archive"), cloud: fixture.cloud)
+        let recovered = try await relaunched.refresh()
+        #expect(recovered.problems.isEmpty)
+        #expect(recovered.newCaptureCount == 1)
+        let delta = try await relaunched.changes(since: cursor)
+        #expect(!delta.isComplete)
+        #expect(delta.entries.map(\.id) == [fixture.capture.id])
+        #expect(delta.entries.first?.results.map(\.text) == ["raw"])
+        #expect(await fixture.cloud.fetchedRecordNames == [[name]])
+    }
+
     @Test func refreshDeliversOnlyChangedEntriesAgainstTheCatalog() async throws {
         let fixture = try await Fixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }

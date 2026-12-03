@@ -100,6 +100,8 @@ credentials, personal configuration, raw provider output or recordings.
   removal); any doubt rebuilds the catalog from disk, and the catalog
   generation in `state.json` detects writes by older versions. Never make the
   catalog authoritative over disk or skip the scope for a new write path.
+  Records skipped as `problems` are re-fetched once per reader instance and
+  partition; never drop a problem without that fetch.
 - Local-only fields stay optional and out of published payloads, and persisted
   formats stay readable by the released versions consumers still ship; add a
   decoding test with a released-format decoder for each new field.

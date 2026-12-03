@@ -8,6 +8,7 @@ protocol LibraryCloud: Sendable {
     func saveProfile(_ profile: DictationProfile) async throws
     func create(_ record: CKRecord) async throws
     func missing(_ ids: [CKRecord.ID]) async throws -> Set<CKRecord.ID>
+    func records(_ ids: [CKRecord.ID], desiredKeys: [String]) async throws -> [CKRecord.ID: CKRecord]
     func changes(since token: Data?, desiredKeys: [String]) async throws -> LibraryCloudPage
     func originalChunk(_ id: CKRecord.ID) async throws -> Data
 }
@@ -216,6 +217,29 @@ struct CloudKitLibraryCloud: LibraryCloud {
             }
         }
         return missing
+    }
+
+    func records(_ ids: [CKRecord.ID], desiredKeys: [String]) async throws -> [CKRecord.ID: CKRecord] {
+        var found: [CKRecord.ID: CKRecord] = [:]
+        for start in stride(from: 0, to: ids.count, by: 200) {
+            let batch = Array(ids[start..<min(start + 200, ids.count)])
+            let results: [CKRecord.ID: Result<CKRecord, any Error>]
+            do { results = try await fetch {
+                let results = try await $0.records(for: batch, desiredKeys: desiredKeys)
+                for result in results.values {
+                    if case .failure(let error) = result, !Self.isGone(error) { throw error }
+                }
+                return results
+            } }
+            catch where Self.isGone(error) { continue }
+            for case (let id, .success(let record)) in results { found[id] = record }
+        }
+        return found
+    }
+
+    private static func isGone(_ error: any Error) -> Bool {
+        guard let error = error as? CKError else { return false }
+        return error.code == .unknownItem || error.code == .zoneNotFound
     }
 
     private static func isMissing(_ error: CKError) -> Bool {

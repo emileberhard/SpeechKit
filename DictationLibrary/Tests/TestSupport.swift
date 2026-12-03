@@ -14,6 +14,7 @@ actor FakeCloud: LibraryCloud {
     private(set) var chunkFetches = 0
     private(set) var assetBytesDelivered = 0
     private(set) var requestedKeys: [[String]] = []
+    private(set) var fetchedRecordNames: [[String]] = []
     private var profileFailure = false
     private var holdProfileRead = false
     private var heldProfileRead: CheckedContinuation<Void, Never>?
@@ -115,19 +116,27 @@ actor FakeCloud: LibraryCloud {
         if zoneMissing { throw LibraryCloudError.zoneMissing }
         let start = token.flatMap { String(data: $0, encoding: .utf8) }.flatMap(Int.init) ?? 0
         let end = min(log.count, start + pageSize)
-        let page = log[start..<end].map { name -> CKRecord in
-            let source = records[name]!
-            let projected = CKRecord(recordType: source.recordType, recordID: source.recordID)
-            for key in desiredKeys {
-                if key == DictationLibrarySchema.originalAssetKey, source[key] != nil {
-                    assetBytesDelivered += chunks[name]?.count ?? 0
-                } else if let value = source.encryptedValues[key] {
-                    projected.encryptedValues[key] = value
-                }
-            }
-            return projected
-        }
+        let page = log[start..<end].map { project(records[$0]!, desiredKeys: desiredKeys) }
         return LibraryCloudPage(records: page, deletedCount: 0, token: Data(String(end).utf8), moreComing: end < log.count)
+    }
+
+    func records(_ ids: [CKRecord.ID], desiredKeys: [String]) async throws -> [CKRecord.ID: CKRecord] {
+        fetchedRecordNames.append(ids.map(\.recordName))
+        var found: [CKRecord.ID: CKRecord] = [:]
+        for id in ids { if let source = records[id.recordName] { found[id] = project(source, desiredKeys: desiredKeys) } }
+        return found
+    }
+
+    private func project(_ source: CKRecord, desiredKeys: [String]) -> CKRecord {
+        let projected = CKRecord(recordType: source.recordType, recordID: source.recordID)
+        for key in desiredKeys {
+            if key == DictationLibrarySchema.originalAssetKey, source[key] != nil {
+                assetBytesDelivered += chunks[source.recordID.recordName]?.count ?? 0
+            } else if let value = source.encryptedValues[key] {
+                projected.encryptedValues[key] = value
+            }
+        }
+        return projected
     }
 
     func originalChunk(_ id: CKRecord.ID) async throws -> Data {

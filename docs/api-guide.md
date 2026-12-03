@@ -345,8 +345,9 @@ unconfirmed; it is not encoded, so a decoded plan has none. `status().failures`
   metadata-only change-token catch-up (`desiredKeys` excludes the audio asset);
   a record that is malformed, conflicts with a stored file or has an unsupported
   version is reported in the returned `problems` by record name without
-  stopping the catch-up, and a later valid version clears it; a release that
-  adds a record format replays the skipped records.
+  stopping the catch-up. Skipped records are retried once per launch: the
+  first `refresh()` of each reader instance fetches them by name and applies
+  them again, and one that applies or no longer exists leaves `problems`.
   `changes(since:)` returns the entries added or changed since a
   `DictationCatalogCursor` from an earlier call, served from a persisted
   catalog. Keep the returned cursor (it is `Codable`) and pass it next time;

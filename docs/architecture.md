@@ -172,10 +172,12 @@ revision is above the caller's cursor; a cursor from another generation or ahead
 of the catalog gets every entry, marked complete. `refresh()` writes
 `state.json` only when the change token moved or records arrived, and once when
 it finishes. A record that fails to apply is reported in `problems` by name and
-no longer stops the catch-up or its token. That includes records of a newer,
-unsupported format: a version that adds a format must replay the zone once, or
-fetch the record names kept in `problems`, so replicas that skipped them
-catch up.
+no longer stops the catch-up or its token. Skipped records are retried once per
+launch: each reader instance's first refresh of a partition fetches every
+record named in `problems` by ID and applies it again, so a record a newer
+consumer wrote in a form this version could not read is recovered once an app
+update brings the newer decoder. A record that applies or no longer exists
+leaves `problems`; one that fails again stays for the next launch.
 
 Decision, 2026-12-03. The 2026-11-07 decision rejected a persistent index for
 the producer store, which holds one device's captures and pays one scan per
