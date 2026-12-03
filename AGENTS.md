@@ -63,18 +63,26 @@ credentials, personal configuration, raw provider output or recordings.
   because its metadata is unreadable or an upload merely started.
 - DictationLibrary owns account leases and publication. The caller supplies the
   CloudKit container and an isolated local directory. Account changes never
-  adopt another account's captures. Each publication pass releases the current
+  adopt another account's captures. A capture planned while the account is
+  unconfirmed records the last verified account as `expectedAccount` and is
+  assigned only after a pass re-verifies that same account; any other verified
+  account holds it for good. Code never assigns held captures; only
+  `reconcileHeldCapture` does. `CKAccountChanged` alone never ends a session. Each publication pass releases the current
   account's oldest fully acknowledged originals until the store is at most half
   full, so capture never stops for audio CloudKit already holds. Unacknowledged,
   held and other-account originals are never released, and an original is
   released only after CloudKit confirms its capture and chunk records.
-- Pending captures are sealed, unpublished and owned by the current account;
-  status and publication share that predicate. Each pass recovers interrupted
+- Pending captures are sealed, unpublished and owned by, or awaiting, the
+  current account; status and publication share that predicate. Each pass recovers interrupted
   captures before verifying its account, then publishes newest first, chunks
   before capture metadata before results, one record per request. After a
   successful send, persist its receipt even if cancelled, fenced by the account.
   Pass-wide CloudKit/account failures stop publication and reclamation; other
-  errors remain typed capture failures. Hosts own logs and background execution.
+  errors remain typed capture failures. The store owns retries between passes
+  (2 s to 5 min backoff, Retry-After first), including re-fetching a profile
+  the current session failed to fetch, and reports every pass through
+  `publicationOutcomes()`; hosts own logs and background execution and need no
+  retry control.
   Empty finished captures with results remain available to late writers in the
   same store; recovery removes them after reopening. No-audio captures without
   results are removed by recovery on the store actor.
@@ -87,6 +95,16 @@ credentials, personal configuration, raw provider output or recordings.
   publishing, resetting receipts or releasing an original, re-reads the capture
   from disk first. Each failure source clears or replaces only its own
   failures. Publication checks immutable record receipts before opening payloads.
+- `DictationArchive` keeps a derived, rebuildable catalog per partition. Every
+  reader write runs in a mutation scope (dirty marker, write, catalog, marker
+  removal); any doubt rebuilds the catalog from disk, and the catalog
+  generation in `state.json` detects writes by older versions. Never make the
+  catalog authoritative over disk or skip the scope for a new write path.
+  Records skipped as `problems` are re-fetched once per reader instance and
+  partition; never drop a problem without that fetch.
+- Local-only fields stay optional and out of published payloads, and persisted
+  formats stay readable by the released versions consumers still ship; add a
+  decoding test with a released-format decoder for each new field.
 - Every target builds with `NonisolatedNonsendingByDefault`, so a nonisolated
   async function runs on the caller's actor. Mark `@concurrent` any nonisolated
   async function whose CPU or file work grows with an audio, image or archive

@@ -1,6 +1,7 @@
 import AVFAudio
 import CloudKit
 import Foundation
+import Network
 import SpeechKit
 import Synchronization
 
@@ -37,6 +38,48 @@ public struct DictationPublicationStatus: Equatable, Sendable {
     public let failures: [DictationCaptureFailure]
 }
 
+public struct DictationPublicationOutcome: Equatable, Sendable {
+    public enum Trigger: Equatable, Sendable {
+        case request, retry, accountChange, networkRestored
+    }
+
+    public let trigger: Trigger
+    public let duration: Duration
+    public let status: DictationPublicationStatus?
+    public let error: DictationLibraryError?
+    public let nextAttempt: Duration?
+}
+
+struct PublicationSchedule: Sendable {
+    static let initialDelay = Duration.seconds(2)
+    static let maximumDelay = Duration.seconds(300)
+
+    let sleep: @Sendable (Duration) async throws -> Void
+    let jitter: @Sendable () -> Double
+    let networkPaths: @Sendable () -> AsyncStream<Bool>
+
+    static let live = PublicationSchedule(
+        sleep: { try await Task.sleep(for: $0) },
+        jitter: { Double.random(in: 0.5...1.5) },
+        networkPaths: {
+            AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+                let monitor = Task {
+                    for await path in NWPathMonitor() { continuation.yield(path.status == .satisfied) }
+                    continuation.finish()
+                }
+                continuation.onTermination = { _ in monitor.cancel() }
+            }
+        })
+
+    func delay(attempt: Int) -> Duration {
+        min(Self.maximumDelay, Self.initialDelay * pow(2, Double(min(attempt, 16))) * jitter())
+    }
+}
+
+private struct VerifiedAccount: Codable {
+    let accountIdentifier: String
+}
+
 public actor DictationLibraryStore {
     private struct WeakWriter { weak var value: DictationCaptureWriter? }
     private let files: LibraryFiles
@@ -67,19 +110,56 @@ public actor DictationLibraryStore {
     private var index: [String: CaptureSummary]?
     private var indexLoad: Task<LoadedIndex, any Error>?
     private var staleCaptures: Set<UUID> = []
+    private let measurement: Task<Void, any Error>
+    private let schedule: PublicationSchedule?
+    private var confirmed = false
+    private var profileFetched = false
+    private var confirmation = 0
+    private var lastVerified: String?
+    private var awaitingAccountNotification = false
+    private var retryAttempt = 0
+    private var retryAfter: Duration?
+    private var retryTask: (id: UUID, task: Task<Void, Never>)?
+    private var retryRequestedByServer = false
+    private var networkTask: Task<Void, Never>?
+    private var networkSatisfied = true
+    private var outcomeObservers: [UUID: AsyncStream<DictationPublicationOutcome>.Continuation] = [:]
 
     public init(directory: URL, source: String, capacityBytes: Int64, containerIdentifier: String) throws {
-        try self.init(directory: directory, source: source, capacityBytes: capacityBytes, cloud: CloudKitLibraryCloud(containerIdentifier: containerIdentifier))
+        try self.init(directory: directory, source: source, capacityBytes: capacityBytes, cloud: CloudKitLibraryCloud(containerIdentifier: containerIdentifier), schedule: .live)
     }
 
-    init(directory: URL, source: String, capacityBytes: Int64, cloud: any LibraryCloud, chunkBytes: Int = DictationLibrarySchema.chunkBytes) throws {
+    init(directory: URL, source: String, capacityBytes: Int64, cloud: any LibraryCloud, chunkBytes: Int = DictationLibrarySchema.chunkBytes, schedule: PublicationSchedule? = nil) throws {
         guard capacityBytes > 0, !source.isEmpty else { throw DictationLibraryError.invalidConfiguration }
-        files = LibraryFiles(root: directory)
+        let files = LibraryFiles(root: directory)
+        self.files = files
         self.source = source
         self.cloud = cloud
         self.chunkBytes = chunkBytes
+        self.schedule = schedule
         try RecordingFileSystem.createProtectedDirectory(directory)
-        capacity = LibraryCapacity(limit: capacityBytes, used: try files.usedBytes())
+        let capacity = LibraryCapacity(limit: capacityBytes)
+        self.capacity = capacity
+        measurement = Task { try await Self.measure(files, into: capacity) }
+        let remembered = try? LibraryFiles.read(VerifiedAccount.self, at: files.root.appending(path: Self.verifiedAccountFile)).accountIdentifier
+        lastVerified = remembered
+        if let remembered, let cached = try? LibraryFiles.read(DictationProfileSnapshot.self, at: files.partition(remembered).appending(path: "profile.json")),
+           cached.accountIdentifier == remembered {
+            profile = .ready(cached)
+        }
+    }
+
+    deinit {
+        retryTask?.task.cancel()
+        networkTask?.cancel()
+    }
+
+    @concurrent private static func measure(_ files: LibraryFiles, into capacity: LibraryCapacity) async throws {
+        capacity.measured(try files.usedBytes())
+    }
+
+    private func measuredCapacity() async throws {
+        try await measurement.value
     }
 
     public nonisolated func accountSession() -> DictationAccountSession? { sessionSnapshot.withLock { $0 } }
@@ -98,32 +178,86 @@ public actor DictationLibraryStore {
     private func removeObserver(_ id: UUID) { observers.removeValue(forKey: id) }
 
     private func observeAccount() {
-        guard accountObserver == nil else { return }
-        accountObserver = NotificationCenter.default.addObserver(of: nil, for: AccountChanged.self) { [weak self] _ in
-            await self?.accountNotification()
+        if accountObserver == nil {
+            accountObserver = NotificationCenter.default.addObserver(of: nil, for: AccountChanged.self) { [weak self] _ in
+                await self?.accountStatusDidChange()
+            }
+        }
+        if networkTask == nil, let schedule {
+            networkTask = Task { [weak self] in
+                for await satisfied in schedule.networkPaths() { await self?.networkPathChanged(satisfied: satisfied) }
+            }
         }
     }
 
-    private func accountNotification() async {
-        accountDidChange()
-        do { _ = try await refresh() } catch { }
+    func accountStatusDidChange() {
+        confirmation += 1
+        confirmed = false
+        profileFetched = false
+        awaitingAccountNotification = false
+        retryAttempt = 0
+        guard schedule != nil else { return }
+        cancelRetry()
+        startAutomaticPass(.accountChange)
     }
 
-    public func accountDidChange() {
+    func accountDidChange() {
         epoch = UUID()
+        let hadSession = session != nil
         session = nil
+        confirmed = false
+        profileFetched = false
         profile = .unverified
-        for observer in observers.values { observer.yield(nil) }
+        retryAttempt = 0
+        if hadSession { for observer in observers.values { observer.yield(nil) } }
     }
+
+    private func signedOut() {
+        accountDidChange()
+        profile = .unavailable
+        awaitingAccountNotification = true
+        lastVerified = nil
+        _ = try? capacity.remove(files.root.appending(path: Self.verifiedAccountFile))
+    }
+
+    private func rememberVerifiedAccount(_ account: String) throws {
+        guard lastVerified != account else { return }
+        try capacity.writeBeyondLimit(VerifiedAccount(accountIdentifier: account), to: files.root.appending(path: Self.verifiedAccountFile))
+        lastVerified = account
+    }
+
+    private var owner: String? { session?.accountIdentifier ?? lastVerified }
 
     @discardableResult public func refresh() async throws -> DictationProfileSnapshot? {
+        do {
+            let snapshot = try await resolve()
+            if !profileFetched { scheduleRetryUnlessPending() }
+            return snapshot
+        } catch {
+            if !(error is CancellationError) { scheduleRetryUnlessPending() }
+            throw error
+        }
+    }
+
+    private func scheduleRetryUnlessPending() {
+        if retryTask == nil, !publishing { _ = scheduleRetry() }
+    }
+
+    private func resolveAccount() async throws {
+        do { _ = try await resolve() }
+        catch DictationLibraryError.accountChanged { _ = try await resolve() }
+    }
+
+    private func resolve() async throws -> DictationProfileSnapshot? {
         observeAccount()
         let generation = epoch
+        let attempt = confirmation
         do {
-            guard let account = try await cloud.accountIdentifier() else {
+            let identity: String?
+            do { identity = try await cloud.accountIdentifier() } catch { throw cloudError(error) }
+            guard let account = identity else {
                 guard generation == epoch else { throw DictationLibraryError.accountChanged }
-                accountDidChange()
-                profile = .unavailable
+                signedOut()
                 throw DictationLibraryError.accountUnavailable
             }
             guard generation == epoch else { throw DictationLibraryError.accountChanged }
@@ -131,8 +265,15 @@ public actor DictationLibraryStore {
                 accountDidChange()
                 throw DictationLibraryError.accountChanged
             }
-            session = DictationAccountSession(accountIdentifier: account, epoch: epoch)
-            for observer in observers.values { observer.yield(session) }
+            if session == nil {
+                session = DictationAccountSession(accountIdentifier: account, epoch: epoch)
+                for observer in observers.values { observer.yield(session) }
+            }
+            if attempt == confirmation { confirmed = true }
+            awaitingAccountNotification = false
+            try await measuredCapacity()
+            guard generation == epoch, session?.accountIdentifier == account else { throw DictationLibraryError.accountChanged }
+            try rememberVerifiedAccount(account)
             let cachedURL = files.partition(account).appending(path: "profile.json")
             if FileManager.default.fileExists(atPath: cachedURL.path) {
                 let cached = try LibraryFiles.read(DictationProfileSnapshot.self, at: cachedURL)
@@ -144,13 +285,20 @@ public actor DictationLibraryStore {
             do { value = try await cloud.profile() }
             catch {
                 guard generation == epoch, session?.accountIdentifier == account else { throw DictationLibraryError.accountChanged }
-                if case .ready(let cached) = profile { return cached }
-                throw Self.libraryError(error)
+                profileFetched = false
+                let failure = cloudError(error)
+                if case .ready(let cached) = profile, cached.accountIdentifier == account { return cached }
+                throw failure
             }
-            guard try await cloud.accountIdentifier() == account, generation == epoch else {
+            let confirmedIdentity: String?
+            do { confirmedIdentity = try await cloud.accountIdentifier() } catch { throw cloudError(error) }
+            guard generation == epoch else { throw DictationLibraryError.accountChanged }
+            guard confirmedIdentity == account else {
+                if confirmedIdentity == nil { signedOut(); throw DictationLibraryError.accountUnavailable }
                 accountDidChange()
                 throw DictationLibraryError.accountChanged
             }
+            profileFetched = attempt == confirmation
             if revision != profileRevision {
                 if case .ready(let snapshot) = profile { return snapshot }
                 if case .absent = profile { return nil }
@@ -171,6 +319,13 @@ public actor DictationLibraryStore {
         if error is DictationLibraryError || error is CancellationError { return error }
         if Task.isCancelled, let error = error as? CKError, error.code == .operationCancelled { return CancellationError() }
         return DictationLibraryError(error)
+    }
+
+    private func cloudError(_ error: any Error) -> any Error {
+        if let cloud = error as? CKError, let seconds = cloud.retryAfterSeconds, seconds.isFinite, seconds > 0 {
+            retryAfter = max(retryAfter ?? .zero, .seconds(seconds))
+        }
+        return Self.libraryError(error)
     }
 
     public func saveProfile(_ value: DictationProfile, session lease: DictationAccountSession) async throws {
@@ -204,25 +359,27 @@ public actor DictationLibraryStore {
     }
 
     public func makePlan(context: DictationContext, capabilities: DictationCapabilities) throws -> DictationPlan {
-        let (profile, session) = try verifiedProfile()
-        return DictationPlan(profile: profile, context: context, capabilities: capabilities, accountSession: session)
+        let (profile, owner) = try planningProfile()
+        return DictationPlan(profile: profile, context: context, capabilities: capabilities, owner: owner)
     }
 
     public func makePlan(context: DictationContext, capabilities: DictationCapabilities, dictionary: [String]) throws -> DictationPlan {
-        var (profile, session) = try verifiedProfile()
+        var (profile, owner) = try planningProfile()
         profile.dictionary = dictionary
-        return DictationPlan(profile: profile, context: context, capabilities: capabilities, accountSession: session)
+        return DictationPlan(profile: profile, context: context, capabilities: capabilities, owner: owner)
     }
 
-    private func verifiedProfile() throws -> (DictationProfile, DictationAccountSession) {
-        guard let session else { throw DictationLibraryError.accountUnavailable }
+    private func planningProfile() throws -> (DictationProfile, DictationPlan.Owner) {
         switch profile {
-        case .absent: throw DictationLibraryError.notConfigured
-        case .unverified, .unavailable: throw DictationLibraryError.profileUnavailable
-        case .ready: break
+        case .ready(let snapshot):
+            guard let session else { return (snapshot.profile, .expected(snapshot.accountIdentifier)) }
+            guard snapshot.accountIdentifier == session.accountIdentifier else { throw DictationLibraryError.profileUnavailable }
+            return (snapshot.profile, confirmed ? .session(session) : .expected(session.accountIdentifier))
+        case .absent:
+            throw session == nil ? DictationLibraryError.accountUnavailable : DictationLibraryError.notConfigured
+        case .unverified, .unavailable:
+            throw session == nil ? DictationLibraryError.accountUnavailable : DictationLibraryError.profileUnavailable
         }
-        guard case .ready(let snapshot) = profile, snapshot.accountIdentifier == session.accountIdentifier else { throw DictationLibraryError.profileUnavailable }
-        return (snapshot.profile, session)
     }
 
     public nonisolated func validateAccountSession(_ lease: DictationAccountSession) throws {
@@ -232,17 +389,36 @@ public actor DictationLibraryStore {
 
     public func beginCapture(plan: DictationPlan) throws -> DictationCaptureWriter {
         guard plan.archiveEnabled else { throw DictationLibraryError.archiveDisabled }
-        if let lease = plan.accountSession { try validateAccountSession(lease) }
+        let (stamp, expected) = try captureOwner(for: plan)
         try capacity.requireHeadroom(Self.captureHeadroomBytes)
-        let capture = DictationCapture(formatVersion: 1, id: UUID(), account: plan.accountSession.map { DictationAccountStamp(accountIdentifier: $0.accountIdentifier, epoch: $0.epoch) }, source: source, startedAt: .now, sampleRate: nil, plan: plan, finishedAt: nil, interrupted: false, originalSHA256: nil, originalByteCount: nil)
+        let capture = DictationCapture(formatVersion: 1, id: UUID(), account: stamp, source: source, startedAt: .now, sampleRate: nil, plan: plan, finishedAt: nil, interrupted: false, originalSHA256: nil, originalByteCount: nil, expectedAccount: expected)
         let writer = try DictationCaptureWriter(capture: capture, folder: files.folder(capture.id, account: capture.account?.accountIdentifier), capacity: capacity)
         writers[capture.id] = WeakWriter(value: writer)
         staleCaptures.insert(capture.id)
         if publishing { publishAgain = true }
+        newWorkArrived()
         return writer
     }
 
-    public func addResult(_ result: DictationResultVersion) throws {
+    private func captureOwner(for plan: DictationPlan) throws -> (DictationAccountStamp?, String?) {
+        switch plan.owner {
+        case .session(let lease):
+            try validateAccountSession(lease)
+            return confirmed ? (Self.stamp(lease), nil) : (nil, lease.accountIdentifier)
+        case .expected(let account):
+            guard let session, confirmed else { return (nil, account) }
+            return session.accountIdentifier == account ? (Self.stamp(session), nil) : (nil, nil)
+        case .unverified:
+            return (nil, nil)
+        }
+    }
+
+    private static func stamp(_ lease: DictationAccountSession) -> DictationAccountStamp {
+        DictationAccountStamp(accountIdentifier: lease.accountIdentifier, epoch: lease.epoch)
+    }
+
+    public func addResult(_ result: DictationResultVersion) async throws {
+        try await measuredCapacity()
         let folder = try captureFolder(result.captureID)
         let destination = folder.appending(path: "results/\(result.id.uuidString).json")
         if FileManager.default.fileExists(atPath: destination.path) {
@@ -252,12 +428,17 @@ public actor DictationLibraryStore {
         try capacity.write(result, to: destination)
         staleCaptures.insert(result.captureID)
         if publishing { publishAgain = true }
+        newWorkArrived()
     }
 
     public func capture(id: UUID) throws -> DictationCapture? {
         guard let folder = try findCaptureFolder(id) else { return nil }
         let capture = try LibraryFiles.read(DictationCapture.self, at: folder.appending(path: "capture.json"))
-        guard let account = capture.account?.accountIdentifier, let session else { throw DictationLibraryError.accountUnavailable }
+        guard let account = capture.account?.accountIdentifier else {
+            guard Self.awaits(capture.expectedAccount, owner: owner) else { throw DictationLibraryError.accountUnavailable }
+            return capture
+        }
+        guard let session else { throw DictationLibraryError.accountUnavailable }
         guard account == session.accountIdentifier else { throw DictationLibraryError.accountChanged }
         return capture
     }
@@ -269,28 +450,39 @@ public actor DictationLibraryStore {
     public func ownership(ofCapture id: UUID) throws -> DictationCaptureOwnership {
         guard let folder = try findCaptureFolder(id) else { return .unknown }
         let capture = try LibraryFiles.read(DictationCapture.self, at: folder.appending(path: "capture.json"))
-        guard let account = capture.account?.accountIdentifier else { return .held }
-        return account == session?.accountIdentifier ? .current : .otherAccount
+        if let account = capture.account?.accountIdentifier { return account == session?.accountIdentifier ? .current : .otherAccount }
+        return Self.awaits(capture.expectedAccount, owner: owner) ? .awaitingVerification : .held
+    }
+
+    private static func awaits(_ expected: String?, owner: String?) -> Bool {
+        expected != nil && expected == owner
+    }
+
+    private static func isHeld(account: String?, expected: String?, current: String?, owner: String?) -> Bool {
+        if let account { return account != current }
+        return !awaits(expected, owner: owner)
     }
 
     public func heldCaptures() async throws -> [DictationHeldCapture] {
         let captures = try await indexedCaptures()
         let current = session?.accountIdentifier
-        let read = await Self.heldEntries(captures.filter { $0.account == nil || $0.account != current }, current: current, files: files)
-        guard session?.accountIdentifier == current else { return try await heldCaptures() }
+        let owner = owner
+        let candidates = captures.filter { Self.isHeld(account: $0.account, expected: $0.expectedAccount, current: current, owner: owner) }
+        let read = await Self.heldEntries(candidates, current: current, owner: owner, files: files)
+        guard session?.accountIdentifier == current, self.owner == owner else { return try await heldCaptures() }
         staleCaptures.formUnion(read.unreadable)
         return read.held
     }
 
-    @concurrent private static func heldEntries(_ captures: [CaptureSummary], current: String?, files: LibraryFiles) async -> (held: [DictationHeldCapture], unreadable: [UUID]) {
+    @concurrent private static func heldEntries(_ captures: [CaptureSummary], current: String?, owner: String?, files: LibraryFiles) async -> (held: [DictationHeldCapture], unreadable: [UUID]) {
         var held: [DictationHeldCapture] = []
         var unreadable: [UUID] = []
         for summary in captures {
             do {
                 let capture = try LibraryFiles.read(DictationCapture.self, at: summary.folder.appending(path: "capture.json"))
                 let account = capture.account?.accountIdentifier
-                guard account == nil || account != current else { continue }
-                let original = files.folder(capture.id, account: account).appending(path: "original.caf")
+                guard isHeld(account: account, expected: capture.expectedAccount, current: current, owner: owner) else { continue }
+                let original = summary.folder.appending(path: "original.caf")
                 held.append(DictationHeldCapture(capture: capture, reason: account == nil ? .unverifiedPlan : .otherAccount,
                     originalURL: FileManager.default.fileExists(atPath: original.path) ? original : nil))
             } catch { unreadable.append(summary.id) }
@@ -300,23 +492,49 @@ public actor DictationLibraryStore {
 
     public func reconcileHeldCapture(id: UUID, session lease: DictationAccountSession) throws {
         try validateAccountSession(lease)
+        guard confirmed else { throw DictationLibraryError.accountUnavailable }
         let folder = try captureFolder(id)
-        var capture = try LibraryFiles.read(DictationCapture.self, at: folder.appending(path: "capture.json"))
+        let capture = try LibraryFiles.read(DictationCapture.self, at: folder.appending(path: "capture.json"))
         guard capture.account == nil else { throw DictationLibraryError.heldCapture(id) }
         guard writers[id]?.value?.isFinished != false else { throw DictationLibraryError.recordingFinished }
-        staleCaptures.insert(id)
-        let destination = files.folder(id, account: lease.accountIdentifier)
-        if folder.resolvingSymlinksInPath().path == destination.resolvingSymlinksInPath().path {
-            capture.account = DictationAccountStamp(accountIdentifier: lease.accountIdentifier, epoch: lease.epoch)
-            try capacity.write(capture, to: destination.appending(path: "capture.json"))
-            return
+        try assign(capture, from: folder, to: lease)
+    }
+
+    private func assign(_ capture: DictationCapture, from folder: URL, to lease: DictationAccountSession) throws {
+        var capture = capture
+        staleCaptures.insert(capture.id)
+        let destination = files.folder(capture.id, account: lease.accountIdentifier)
+        if folder.resolvingSymlinksInPath().path != destination.resolvingSymlinksInPath().path {
+            guard !FileManager.default.fileExists(atPath: destination.path) else { throw DictationLibraryError.contentConflict(capture.id.uuidString) }
+            try RecordingFileSystem.createProtectedDirectory(destination.deletingLastPathComponent())
+            try FileManager.default.moveItem(at: folder, to: destination)
+            try RecordingFileSystem.syncDirectory(destination.deletingLastPathComponent())
         }
-        guard !FileManager.default.fileExists(atPath: destination.path) else { throw DictationLibraryError.contentConflict(id.uuidString) }
-        try RecordingFileSystem.createProtectedDirectory(destination.deletingLastPathComponent())
-        try FileManager.default.moveItem(at: folder, to: destination)
-        try RecordingFileSystem.syncDirectory(destination.deletingLastPathComponent())
-        capture.account = DictationAccountStamp(accountIdentifier: lease.accountIdentifier, epoch: lease.epoch)
+        capture.account = Self.stamp(lease)
+        capture.expectedAccount = nil
         try capacity.write(capture, to: destination.appending(path: "capture.json"))
+    }
+
+    private func adoptExpectedCaptures(for lease: DictationAccountSession) async throws {
+        let candidates = try await indexedCaptures().filter { $0.account == nil && $0.expectedAccount != nil && $0.sealed && writers[$0.id]?.value?.isFinished != false }
+        for summary in candidates {
+            try requireConfirmed(lease)
+            let manifest = summary.folder.appending(path: "capture.json")
+            do {
+                var capture = try LibraryFiles.read(DictationCapture.self, at: manifest)
+                guard capture.account == nil, let expected = capture.expectedAccount else { continue }
+                if expected == lease.accountIdentifier {
+                    try assign(capture, from: summary.folder, to: lease)
+                } else {
+                    capture.expectedAccount = nil
+                    staleCaptures.insert(capture.id)
+                    try capacity.write(capture, to: manifest)
+                }
+                publishFailures[summary.folder.path] = nil
+            } catch {
+                publishFailures[summary.folder.path] = DictationLibraryError(error)
+            }
+        }
     }
 
     public func recoverInterruptedCaptures() async throws -> [DictationCapture] {
@@ -365,7 +583,12 @@ public actor DictationLibraryStore {
 
     public func entries() async throws -> [DictationArchiveEntry] {
         guard let lease = session else { return [] }
-        let read = await Self.archiveEntries(try await capturesInPartition(of: lease))
+        let partition = files.partition(lease.accountIdentifier).lastPathComponent
+        let captures = try await indexedCaptures().filter {
+            $0.folder.deletingLastPathComponent().lastPathComponent == partition || ($0.account == nil && $0.expectedAccount == lease.accountIdentifier)
+        }
+        try validateAccountSession(lease)
+        let read = await Self.archiveEntries(captures)
         try validateAccountSession(lease)
         entryFailures = read.failures
         return read.entries
@@ -396,6 +619,7 @@ public actor DictationLibraryStore {
         let id: UUID
         let folder: URL
         let account: String?
+        let expectedAccount: String?
         let startedAt: Date
         let finishedAt: Date?
         let originalByteCount: Int64?
@@ -492,7 +716,7 @@ public actor DictationLibraryStore {
     private static func summary(of folder: URL, files: LibraryFiles, chunkBytes: Int) throws -> CaptureSummary {
         let item = try publication(at: folder, files: files)
         let capture = item.capture
-        return CaptureSummary(id: capture.id, folder: folder, account: capture.account?.accountIdentifier,
+        return CaptureSummary(id: capture.id, folder: folder, account: capture.account?.accountIdentifier, expectedAccount: capture.expectedAccount,
             startedAt: capture.startedAt, finishedAt: capture.finishedAt, originalByteCount: capture.originalByteCount,
             sealed: capture.originalSHA256 != nil, published: isPublished(item, chunkBytes: chunkBytes),
             hasOriginal: FileManager.default.fileExists(atPath: folder.appending(path: "original.caf").path),
@@ -523,12 +747,16 @@ public actor DictationLibraryStore {
     public func status() async throws -> DictationPublicationStatus {
         let captures = try await indexedCaptures()
         let current = session?.accountIdentifier
+        let owner = owner
         var pending = 0
         var held = 0
         var unverified = 0
         var releasable: Int64 = 0
         for capture in captures {
-            if capture.account == nil { held += 1; unverified += 1 }
+            if capture.account == nil {
+                if Self.awaits(capture.expectedAccount, owner: owner) { if capture.sealed { pending += 1 } }
+                else { held += 1; unverified += 1 }
+            }
             else if capture.account != current { held += 1 }
             else if capture.isPending(for: current) { pending += 1 }
             else if capture.published, capture.hasOriginal { releasable += capture.originalByteCount ?? 0 }
@@ -603,14 +831,15 @@ public actor DictationLibraryStore {
             do { missing = try await cloud.missing(batch.flatMap(\.names).map { CKRecord.ID(recordName: $0, zoneID: DictationLibrarySchema.zone) }) }
             catch is CancellationError { throw CancellationError() }
             catch {
-                try validateAccountSession(lease)
-                if DictationLibraryError(error).stopsPublication { throw Self.libraryError(error) }
+                let failure = cloudError(error)
+                try requireConfirmed(lease)
+                if DictationLibraryError(error).stopsPublication { throw failure }
                 if let oldest = batch.first?.item {
                     failures[oldest.folder.path] = DictationLibraryError(error)
                 }
                 return
             }
-            try validateAccountSession(lease)
+            try requireConfirmed(lease)
             guard !receiptsReset, !publishAgain else { return }
             let missingNames = Set(missing.map(\.recordName))
             for (item, names) in batch {
@@ -640,20 +869,116 @@ public actor DictationLibraryStore {
     }
 
     @discardableResult public func publishPending() async throws -> DictationPublicationStatus {
+        try await pass(.request, resolvingAccount: false)
+    }
+
+    public func publicationOutcomes() -> AsyncStream<DictationPublicationOutcome> {
+        let id = UUID()
+        return AsyncStream(bufferingPolicy: .bufferingNewest(8)) { continuation in
+            outcomeObservers[id] = continuation
+            continuation.onTermination = { [weak self] _ in Task { await self?.removeOutcomeObserver(id) } }
+        }
+    }
+
+    private func removeOutcomeObserver(_ id: UUID) { outcomeObservers.removeValue(forKey: id) }
+
+    private func pass(_ trigger: DictationPublicationOutcome.Trigger, resolvingAccount: Bool) async throws -> DictationPublicationStatus {
         guard !publishing else { publishAgain = true; return try await status() }
         publishing = true
         defer { publishing = false }
+        let start = ContinuousClock.now
+        do {
+            if resolvingAccount, session == nil || !confirmed || !profileFetched { try await resolveAccount() }
+            let status = try await publishPasses()
+            settle(trigger, since: start, .success(status))
+            return status
+        } catch {
+            let failure = Self.libraryError(error)
+            settle(trigger, since: start, .failure(failure))
+            throw failure
+        }
+    }
+
+    private func settle(_ trigger: DictationPublicationOutcome.Trigger, since start: ContinuousClock.Instant, _ result: Result<DictationPublicationStatus, any Error>) {
+        var nextAttempt: Duration?
+        var failure: DictationLibraryError?
+        switch result {
+        case .success(let status):
+            if !profileFetched || status.failures.contains(where: { if case .cloudFailure = $0.error { true } else { false } }) {
+                nextAttempt = scheduleRetry()
+            } else {
+                retryAttempt = 0
+                cancelRetry()
+            }
+        case .failure(let error):
+            if error is CancellationError { return }
+            failure = DictationLibraryError(error)
+            nextAttempt = scheduleRetry()
+        }
+        let outcome = DictationPublicationOutcome(trigger: trigger, duration: start.duration(to: .now), status: try? result.get(), error: failure, nextAttempt: nextAttempt)
+        for observer in outcomeObservers.values { observer.yield(outcome) }
+    }
+
+    private func scheduleRetry() -> Duration? {
+        guard let schedule, !awaitingAccountNotification else { return nil }
+        let delay = retryAfter ?? schedule.delay(attempt: retryAttempt)
+        retryRequestedByServer = retryAfter != nil
+        retryAfter = nil
+        retryAttempt += 1
+        cancelRetry()
+        let id = UUID()
+        retryTask = (id, Task { [weak self] in
+            do { try await schedule.sleep(delay) } catch { return }
+            await self?.retryFired(id)
+        })
+        return delay
+    }
+
+    private func cancelRetry() {
+        retryTask?.task.cancel()
+        retryTask = nil
+    }
+
+    private func retryFired(_ id: UUID) async {
+        guard retryTask?.id == id else { return }
+        retryTask = nil
+        await automaticPass(.retry)
+    }
+
+    private func newWorkArrived() {
+        retryAttempt = 0
+        if retryTask != nil, !retryRequestedByServer { _ = scheduleRetry() }
+    }
+
+    func networkPathChanged(satisfied: Bool) {
+        let restored = satisfied && !networkSatisfied
+        networkSatisfied = satisfied
+        guard restored, retryTask != nil, !retryRequestedByServer else { return }
+        cancelRetry()
+        startAutomaticPass(.networkRestored)
+    }
+
+    private func startAutomaticPass(_ trigger: DictationPublicationOutcome.Trigger) {
+        Task { [weak self] in await self?.automaticPass(trigger) }
+    }
+
+    private func automaticPass(_ trigger: DictationPublicationOutcome.Trigger) async {
+        _ = try? await pass(trigger, resolvingAccount: true)
+    }
+
+    private func publishPasses() async throws -> DictationPublicationStatus {
         do {
             repeat {
                 publishAgain = false
                 _ = try await recoverInterruptedCaptures()
                 let lease = try await verifiedSession()
                 receiptsReset = false
+                try await adoptExpectedCaptures(for: lease)
                 let pending = try await indexedCaptures()
                     .filter { $0.isPending(for: lease.accountIdentifier) }
                     .sorted { $0.startedAt > $1.startedAt }
                 for summary in pending {
-                    try validateAccountSession(lease)
+                    try requireConfirmed(lease)
                     defer { staleCaptures.insert(summary.id) }
                     do {
                         let item = try Self.publication(at: summary.folder, files: files)
@@ -669,7 +994,7 @@ public actor DictationLibraryStore {
                         publishFailures[summary.folder.path] = failure
                     }
                 }
-                try validateAccountSession(lease)
+                try requireConfirmed(lease)
                 try await reclaimPublishedOriginals(lease: lease)
             } while publishAgain
             return try await status()
@@ -718,11 +1043,9 @@ public actor DictationLibraryStore {
 
     private func publish(_ record: CKRecord, lease: DictationAccountSession, folder: URL, acknowledged: inout Set<String>) async throws {
         guard !acknowledged.contains(record.recordID.recordName) else { return }
-        try validateAccountSession(lease)
-        guard try await cloud.accountIdentifier() == lease.accountIdentifier else { accountDidChange(); throw DictationLibraryError.accountChanged }
-        try validateAccountSession(lease)
-        do { try await cloud.create(record) } catch { throw Self.libraryError(error) }
-        guard accountSession() == lease else { throw DictationLibraryError.accountChanged }
+        try requireConfirmed(lease)
+        do { try await cloud.create(record) } catch { throw cloudError(error) }
+        guard accountSession() == lease, confirmed else { throw DictationLibraryError.accountChanged }
         guard !receiptsReset else { throw ReceiptsReset() }
         acknowledged.insert(record.recordID.recordName)
         try capacity.write(acknowledged.sorted(), to: folder.appending(path: Self.acknowledgementFile))
@@ -730,9 +1053,23 @@ public actor DictationLibraryStore {
 
     private func verifiedSession() async throws -> DictationAccountSession {
         guard let lease = session else { throw DictationLibraryError.accountUnavailable }
-        guard try await cloud.accountIdentifier() == lease.accountIdentifier else { accountDidChange(); throw DictationLibraryError.accountChanged }
+        let attempt = confirmation
+        let identity: String?
+        do { identity = try await cloud.accountIdentifier() } catch { throw cloudError(error) }
         try validateAccountSession(lease)
+        guard identity == lease.accountIdentifier else {
+            if identity == nil { signedOut(); throw DictationLibraryError.accountUnavailable }
+            accountDidChange()
+            throw DictationLibraryError.accountChanged
+        }
+        if attempt == confirmation { confirmed = true }
+        try requireConfirmed(lease)
         return lease
+    }
+
+    private func requireConfirmed(_ lease: DictationAccountSession) throws {
+        try validateAccountSession(lease)
+        guard confirmed else { throw DictationLibraryError.accountChanged }
     }
 
     private func findCaptureFolder(_ id: UUID) throws -> URL? {
@@ -770,4 +1107,5 @@ public actor DictationLibraryStore {
     private struct ReceiptsReset: Error {}
     private static let releaseMarker = "released.json"
     private static let acknowledgementFile = "published.json"
+    private static let verifiedAccountFile = "account.json"
 }

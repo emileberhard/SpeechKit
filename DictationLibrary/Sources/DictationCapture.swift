@@ -22,10 +22,12 @@ public struct DictationCapture: Codable, Equatable, Sendable, Identifiable {
     public internal(set) var interrupted: Bool
     public internal(set) var originalSHA256: String?
     public internal(set) var originalByteCount: Int64?
+    var expectedAccount: String? = nil
 
     var publishedForm: DictationCapture {
         var copy = self
         copy.account = nil
+        copy.expectedAccount = nil
         return copy
     }
 }
@@ -76,6 +78,7 @@ public struct DictationArchiveEntry: Codable, Equatable, Sendable, Identifiable 
 public enum DictationCaptureOwnership: Equatable, Sendable {
     case unknown
     case current
+    case awaitingVerification
     case otherAccount
     case held
 }

@@ -43,20 +43,147 @@ import Testing
         #expect(again.newCaptureCount == 0 && again.newResultCount == 0)
     }
 
-    @Test func malformedMetadataDoesNotConsumeTheChangeToken() async throws {
+    @Test func malformedOrConflictingRecordsAreIsolatedAndReported() async throws {
         let fixture = try await Fixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let name = DictationLibrarySchema.captureName(fixture.capture.id)
         let valid = try #require(await fixture.cloud.records[name])
-        let malformed = CKRecord(recordType: valid.recordType, recordID: valid.recordID)
-        await fixture.cloud.replaceRecord(malformed)
-        await #expect(throws: DictationLibraryError.invalidRecord(name)) { try await fixture.archive.refresh() }
+        await fixture.cloud.replaceRecord(CKRecord(recordType: valid.recordType, recordID: valid.recordID))
+        let report = try await fixture.archive.refresh()
+        #expect(report.problems == ["\(name) invalidRecord"])
+        #expect(try await fixture.archive.entries().isEmpty)
         let incomplete = try await fixture.archive.export(to: fixture.directory.appending(path: "exports"))
-        #expect(!incomplete.manifest.freshness.catchUpReachedEnd)
+        #expect(incomplete.manifest.freshness.catchUpReachedEnd)
+        #expect(!incomplete.manifest.complete)
+
+        let producer = try await TestSupport.verifiedStore(fixture.directory.appending(path: "producer"), cloud: fixture.cloud)
+        let healthy = try await TestSupport.capture(store: producer, plan: producer.makePlan(context: .chat, capabilities: TestSupport.capabilities()), seconds: 0.2)
+        try await producer.publishPending()
+        let healthyName = DictationLibrarySchema.captureName(healthy.id)
+        let stored = try #require(await fixture.cloud.payload(named: healthyName))
+        let replica = try TestSupport.archive(fixture.directory.appending(path: "second"), cloud: fixture.cloud)
         await fixture.cloud.replaceRecord(valid)
-        let restarted = try TestSupport.archive(fixture.directory.appending(path: "archive"), cloud: fixture.cloud)
-        try await restarted.refresh()
-        #expect(try await restarted.entries().contains { $0.id == fixture.capture.id })
+        try await replica.refresh()
+        var changed = try #require(try JSONSerialization.jsonObject(with: stored) as? [String: Any])
+        changed["fieldFromNewerBuild"] = "different bytes"
+        let conflicting = try JSONSerialization.data(withJSONObject: changed, options: [.sortedKeys])
+        await fixture.cloud.modifyRecord(DictationLibrarySchema.record(type: DictationLibrarySchema.captureRecordType, name: healthyName, payload: conflicting, hash: LibraryFiles.hash(conflicting)))
+        let later = try await TestSupport.capture(store: producer, plan: producer.makePlan(context: .chat, capabilities: TestSupport.capabilities()), seconds: 0.2)
+        try await producer.publishPending()
+        let conflicted = try await replica.refresh()
+        #expect(conflicted.problems == ["\(healthyName) contentConflict"])
+        #expect(conflicted.newCaptureCount == 1)
+        let ids = Set(try await replica.entries().map(\.id))
+        #expect(ids == [fixture.capture.id, healthy.id, later.id])
+        let kept = LibraryFiles(root: fixture.directory.appending(path: "second")).partition("account-a").appending(path: "captures/\(healthy.id.uuidString)/capture.json")
+        #expect(try Data(contentsOf: kept) == stored)
+    }
+
+    @Test func recordsSkippedAsProblemsAreRecoveredByTheNextLaunch() async throws {
+        let fixture = try await Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let name = DictationLibrarySchema.captureName(fixture.capture.id)
+        let valid = try #require(await fixture.cloud.records[name])
+        await fixture.cloud.replaceRecord(CKRecord(recordType: valid.recordType, recordID: valid.recordID))
+        #expect(try await fixture.archive.refresh().problems == ["\(name) invalidRecord"])
+        let cursor = try await fixture.archive.changes(since: nil).cursor
+        await fixture.cloud.replaceRecord(valid)
+        let sameLaunch = try await fixture.archive.refresh()
+        #expect(sameLaunch.problems == ["\(name) invalidRecord"])
+        #expect(try await fixture.archive.changes(since: cursor).entries.isEmpty)
+
+        let relaunched = try TestSupport.archive(fixture.directory.appending(path: "archive"), cloud: fixture.cloud)
+        let recovered = try await relaunched.refresh()
+        #expect(recovered.problems.isEmpty)
+        #expect(recovered.newCaptureCount == 1)
+        let delta = try await relaunched.changes(since: cursor)
+        #expect(!delta.isComplete)
+        #expect(delta.entries.map(\.id) == [fixture.capture.id])
+        #expect(delta.entries.first?.results.map(\.text) == ["raw"])
+        #expect(await fixture.cloud.fetchedRecordNames == [[name]])
+    }
+
+    @Test func refreshDeliversOnlyChangedEntriesAgainstTheCatalog() async throws {
+        let fixture = try await Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        try await fixture.archive.refresh()
+        let initial = try await fixture.archive.changes(since: nil)
+        #expect(initial.isComplete)
+        #expect(initial.entries.map(\.id) == [fixture.capture.id])
+
+        let root = fixture.directory.appending(path: "archive")
+        let catalog = LibraryFiles(root: root).partition("account-a").appending(path: ArchiveCatalog.file)
+        let catalogStamp = try FileManager.default.attributesOfItem(atPath: catalog.path)[.modificationDate] as? Date
+        try await fixture.archive.refresh()
+        let idle = try await fixture.archive.changes(since: initial.cursor)
+        #expect(!idle.isComplete)
+        #expect(idle.entries.isEmpty)
+        #expect(idle.cursor == initial.cursor)
+        #expect(try FileManager.default.attributesOfItem(atPath: catalog.path)[.modificationDate] as? Date == catalogStamp)
+
+        let session = try await producerSession(fixture)
+        let local = TestSupport.result(for: fixture.capture, text: "again", kind: .cleanup)
+        try await fixture.archive.addResult(local, session: session)
+        let added = try await fixture.archive.changes(since: idle.cursor)
+        #expect(added.entries.map(\.id) == [fixture.capture.id])
+        #expect(added.entries.first?.results.map(\.id).contains(local.id) == true)
+
+        try await fixture.archive.publishPendingResults(session: session)
+        try await fixture.archive.refresh()
+        #expect(try await fixture.archive.changes(since: added.cursor).entries.isEmpty)
+
+        let producer = try await TestSupport.verifiedStore(fixture.directory.appending(path: "producer"), cloud: fixture.cloud)
+        let newer = try await TestSupport.capture(store: producer, plan: producer.makePlan(context: .chat, capabilities: TestSupport.capabilities()), seconds: 0.2)
+        try await producer.publishPending()
+        try await fixture.archive.refresh()
+        let arrived = try await fixture.archive.changes(since: added.cursor)
+        #expect(arrived.entries.map(\.id) == [newer.id])
+
+        _ = try await fixture.archive.original(for: fixture.capture.id)
+        let downloaded = try await fixture.archive.changes(since: arrived.cursor)
+        #expect(downloaded.entries.map(\.id) == [fixture.capture.id])
+        #expect(downloaded.entries.first?.originalURL != nil)
+    }
+
+    @Test func aReplicaWithoutAUsableCatalogIsRebuiltWithItsByteCount() async throws {
+        let fixture = try await Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        try await fixture.archive.refresh()
+        _ = try await fixture.archive.retainAllOriginals()
+        let cursor = try await fixture.archive.changes(since: nil).cursor
+        let root = fixture.directory.appending(path: "archive")
+        let partition = LibraryFiles(root: root).partition("account-a")
+
+        try FileManager.default.removeItem(at: partition.appending(path: ArchiveCatalog.file))
+        let rebuilt = try TestSupport.archive(root, cloud: fixture.cloud)
+        let full = try await rebuilt.changes(since: cursor)
+        #expect(full.isComplete)
+        #expect(full.entries.map(\.id) == [fixture.capture.id])
+        #expect(full.entries.first?.originalURL != nil)
+        #expect(full.entries.first?.results.count == 1)
+        #expect(try await rebuilt.changes(since: full.cursor).entries.isEmpty)
+
+        let session = try await producerSession(fixture)
+        let olderBuildResult = TestSupport.result(for: fixture.capture, text: "written by an older build", kind: .cleanup)
+        let outbox = partition.appending(path: "captures/\(fixture.capture.id.uuidString)/outbox")
+        try FileManager.default.createDirectory(at: outbox, withIntermediateDirectories: true)
+        try LibraryFiles.encode(olderBuildResult).write(to: outbox.appending(path: "\(olderBuildResult.id.uuidString).json"))
+        var legacyState = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: partition.appending(path: "state.json"))) as? [String: Any])
+        legacyState["catalog"] = nil
+        try JSONSerialization.data(withJSONObject: legacyState).write(to: partition.appending(path: "state.json"))
+
+        let reopened = try TestSupport.archive(root, cloud: fixture.cloud)
+        let afterOlderBuild = try await reopened.changes(since: full.cursor)
+        #expect(afterOlderBuild.isComplete)
+        #expect(afterOlderBuild.entries.first?.results.map(\.id).contains(olderBuildResult.id) == true)
+        try await reopened.publishPendingResults(session: session)
+        #expect(await fixture.cloud.resultRecordNames().contains(DictationLibrarySchema.resultName(olderBuildResult.id)))
+
+        let limit = try LibraryFiles(root: root).usedBytes() + 128
+        let bounded = try TestSupport.archive(root, cloud: fixture.cloud, capacity: limit)
+        await #expect(throws: DictationLibraryError.capacityExceeded(limit: limit, used: limit - 128)) {
+            try await bounded.addResult(TestSupport.result(for: fixture.capture, text: String(repeating: "x", count: 1_024)), session: session)
+        }
     }
 
     @Test func audioIsFetchedOnDemandAndVerified() async throws {
