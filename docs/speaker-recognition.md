@@ -30,7 +30,7 @@ not join a fetch that ignores cancellation. Late replies cannot replace a
 result. The injected clock is internal and exists to verify this boundary.
 
 The caller states whether its transcript breaks lines at speaker turns, which
-MAI-Transcribe-2 does and paragraph-formatting models do not. When it does, a
+MAI-Transcribe-2 and 2.5 do and paragraph-formatting models do not. When it does, a
 transcript with more than one line that has words marks another speaker. The
 package owns that reading; the caller owns the fact about its provider. A marked
 speaker has three effects: a trusted profile requests labels even when the

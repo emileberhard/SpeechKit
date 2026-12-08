@@ -5,16 +5,28 @@ public enum AzureSpeechModel: Sendable, Equatable {
     case llmSpeech
     case enhanced(String)
 
+    public static let maiTranscribe25: Self = .enhanced("MAI-Transcribe-2.5")
     public static let maiTranscribe2: Self = .enhanced("MAI-Transcribe-2")
     public static let maiTranscribe15: Self = .enhanced("MAI-Transcribe-1.5")
 
-    /// Observed on the live MAI-2 endpoint: 51+ context items return HTTP 400.
+    /// Observed on the live endpoints: MAI-2 returns HTTP 400 for 51+ context items; MAI-2.5 accepts 10,000.
     public var maximumVocabularyTerms: Int? {
-        modelID?.caseInsensitiveCompare("MAI-Transcribe-2") == .orderedSame ? 50 : nil
+        switch modelID?.lowercased() {
+        case "mai-transcribe-2": 50
+        case "mai-transcribe-2.5": 10_000
+        default: nil
+        }
     }
 
     var maximumVocabularyTermCharacters: Int? {
-        modelID?.caseInsensitiveCompare("MAI-Transcribe-2") == .orderedSame ? 50 : nil
+        switch modelID?.lowercased() {
+        case "mai-transcribe-2", "mai-transcribe-2.5": 50
+        default: nil
+        }
+    }
+
+    var supportsSpeakerAttribution: Bool {
+        self == .maiTranscribe2 || self == .maiTranscribe25
     }
 
     var modelID: String? {
@@ -43,17 +55,26 @@ public struct AzureSpeechModelOptions: Encodable, Sendable {
     }
 }
 
+public enum AzureSpeechProfanityFilter: String, Encodable, Sendable {
+    case none = "None"
+    case masked = "Masked"
+    case removed = "Removed"
+    case tags = "Tags"
+}
+
 public struct AzureSpeechProviderConfiguration: Sendable {
     public let access: SpeechProviderAccess
     public let model: AzureSpeechModel
     public let apiVersion: String
     public let modelOptions: AzureSpeechModelOptions?
+    public let profanityFilter: AzureSpeechProfanityFilter?
 
     public init(
         access: SpeechProviderAccess,
         model: AzureSpeechModel = .maiTranscribe2,
         apiVersion: String = "2025-10-15",
-        modelOptions: AzureSpeechModelOptions? = nil
+        modelOptions: AzureSpeechModelOptions? = nil,
+        profanityFilter: AzureSpeechProfanityFilter? = nil
     ) throws {
         if let modelID = model.modelID, modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw SpeechKitError.invalidConfiguration("Azure Speech model ID is empty")
@@ -68,6 +89,7 @@ public struct AzureSpeechProviderConfiguration: Sendable {
         self.model = model
         self.apiVersion = apiVersion
         self.modelOptions = modelOptions
+        self.profanityFilter = profanityFilter
     }
 }
 
@@ -91,6 +113,7 @@ enum AzureSpeechAPI {
         let phraseList: PhraseList?
         let locales: [String]?
         let diarization: Diarization?
+        let profanityFilterMode: AzureSpeechProfanityFilter?
     }
 
     struct TranscriptionResponse: Decodable {
@@ -144,14 +167,15 @@ enum AzureSpeechAPI {
         configuration: AzureSpeechProviderConfiguration,
         request: ProgressiveTranscriptionRequest
     ) throws -> (Definition, warnings: [String]) {
-        guard configuration.model == .maiTranscribe2 else {
-            throw SpeechKitError.invalidConfiguration("Speaker-attributed transcription requires MAI-Transcribe-2")
+        guard configuration.model.supportsSpeakerAttribution else {
+            throw SpeechKitError.invalidConfiguration("Speaker-attributed transcription requires MAI-Transcribe-2 or 2.5")
         }
         let (plain, warnings) = try definition(configuration: configuration, request: request)
         return (Definition(
             enhancedMode: .init(model: configuration.model.modelID, task: nil, prompt: nil,
                                 modelOptions: .init(transcribeStyle: configuration.modelOptions?.transcribeStyle, timestamps: .word)),
-            phraseList: plain.phraseList, locales: plain.locales, diarization: .init()
+            phraseList: plain.phraseList, locales: plain.locales, diarization: .init(),
+            profanityFilterMode: plain.profanityFilterMode
         ), warnings)
     }
 
@@ -203,7 +227,8 @@ enum AzureSpeechAPI {
                 enhancedMode: enhanced,
                 phraseList: phrases.isEmpty ? nil : .init(phrases: phrases),
                 locales: hints.isEmpty || ignoredHints ? nil : hints,
-                diarization: nil
+                diarization: nil,
+                profanityFilterMode: configuration.profanityFilter
             ),
             warnings
         )

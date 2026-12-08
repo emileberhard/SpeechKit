@@ -5,7 +5,7 @@ provider-neutral APIs for transcription and synthesis.
 
 Transcription supports pluggable batch and realtime providers:
 - OpenAI audio transcriptions
-- Azure Speech / MAI-Transcribe-2 (batch and progressive upload)
+- Azure Speech / MAI-Transcribe-2.5 and 2 (batch and progressive upload)
 - AssemblyAI Universal-3.5 Pro async and v3 realtime streaming
 - ElevenLabs Scribe v2 (batch)
 - Gemini audio transcription (generateContent inline audio)
@@ -34,8 +34,9 @@ Azure Speech supports completed WAV/MP3/FLAC files through the existing
 let provider = AzureSpeechTranscriptionProvider(
     configuration: try AzureSpeechProviderConfiguration(
         access: .router(router),
-        model: .maiTranscribe2,
-        modelOptions: .init(transcribeStyle: .clean)
+        model: .maiTranscribe25,
+        modelOptions: .init(transcribeStyle: .clean),
+        profanityFilter: AzureSpeechProfanityFilter.none
     )
 )
 let session = try await provider.startProgressiveTranscription(
@@ -77,7 +78,7 @@ it never changes the caller's canonical dictionary. The live regression includes
 The router (`/vendors/azure-speech`) or the relay owns the Azure resource
 endpoint and key; no Azure credentials reach the app.
 
-For MAI-Transcribe-2 speaker attribution, call
+For MAI-Transcribe-2.5 or 2 speaker attribution, call
 `try await provider.transcribeSpeakers(request)` with a `TranscriptionRequest`.
 It explicitly requests diarization and word timestamps and returns
 `[SpeakerPhrase]`: anonymous integer labels, phrase text and word ranges measured
@@ -91,6 +92,11 @@ the elapsed time until URLSession has sent the request body; it does not claim
 that the server has processed it. No callback means upload timing is unknown.
 The removed configuration Boolean is replaced
 by this explicit operation; other Azure models continue using ordinary transcription.
+
+`profanityFilter` sets Azure's `profanityFilterMode`; omitting it keeps
+Azure's default, which masks profanity with asterisks. MAI-Transcribe-2.5 takes
+up to 10,000 dictionary terms and MAI-Transcribe-2 50, each at most 50
+characters; longer and excess terms are left out with a warning.
 
 The default REST API version is `2025-10-15`. MAI-Transcribe-2 remains a preview
 model. Progressive WAV uses the unknown-length convention verified against this

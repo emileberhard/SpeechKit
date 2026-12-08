@@ -96,6 +96,36 @@ struct AzureSpeechTests {
         #expect((json["phraseList"] as? [String: Any])?["phrases"] as? [String] == ["SpeechKit", "Stockholm"])
     }
 
+    @Test(arguments: [10_000, 10_001])
+    func mai25BoundsProviderContextAtTenThousandTerms(count: Int) throws {
+        let vocabulary = (1...count).map { "T\($0)" } + [String(repeating: "x", count: 51)]
+        let (definition, warnings) = try AzureSpeechAPI.definition(
+            configuration: configuration(model: .maiTranscribe25), request: .init(customVocabulary: vocabulary)
+        )
+        #expect(definition.phraseList?.phrases == Array(vocabulary.prefix(10_000)))
+        #expect(warnings.count == (count > 10_000 ? 2 : 1))
+    }
+
+    @Test func profanityFilterIsATopLevelFieldOmittedUntilChosen() throws {
+        let unmasked = try configuration(model: .maiTranscribe25, modelOptions: .init(transcribeStyle: .verbatim), profanityFilter: AzureSpeechProfanityFilter.none)
+        let (plain, _) = try AzureSpeechAPI.definition(configuration: unmasked, request: .init())
+        let (speakers, _) = try AzureSpeechAPI.speakerDefinition(configuration: unmasked, request: .init())
+        for definition in [plain, speakers] {
+            let json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(definition)) as? [String: Any])
+            #expect(json["profanityFilterMode"] as? String == "None")
+            #expect((json["enhancedMode"] as? [String: Any])?["model"] as? String == "MAI-Transcribe-2.5")
+        }
+        let (unchosen, _) = try AzureSpeechAPI.definition(configuration: configuration(), request: .init())
+        let json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(unchosen)) as? [String: Any])
+        #expect(json["profanityFilterMode"] == nil)
+    }
+
+    @Test func speakerAttributionRejectsModelsWithoutWordLabels() {
+        #expect(throws: SpeechKitError.self) {
+            try AzureSpeechAPI.speakerDefinition(configuration: configuration(model: .maiTranscribe15), request: .init())
+        }
+    }
+
     @Test func modelIDsAreExtensibleAndDefaultFastOmitsEnhancedMode() throws {
         let (enhanced, _) = try AzureSpeechAPI.definition(
             configuration: configuration(model: .enhanced("future-model")), request: .init()
@@ -126,8 +156,9 @@ struct AzureSpeechTests {
 
     private func configuration(
         model: AzureSpeechModel = .maiTranscribe2,
-        modelOptions: AzureSpeechModelOptions? = nil
+        modelOptions: AzureSpeechModelOptions? = nil,
+        profanityFilter: AzureSpeechProfanityFilter? = nil
     ) throws -> AzureSpeechProviderConfiguration {
-        try .init(access: .testRouter(), model: model, modelOptions: modelOptions)
+        try .init(access: .testRouter(), model: model, modelOptions: modelOptions, profanityFilter: profanityFilter)
     }
 }

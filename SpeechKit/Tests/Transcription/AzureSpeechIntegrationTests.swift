@@ -77,6 +77,25 @@ struct AzureSpeechIntegrationTests {
         #expect(result.warnings.count == (length == 50 ? 2 : 3))
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["RUN_TRANSCRIPTION_INTEGRATION_TESTS"] == "1"))
+    func mai25UnmaskedTranscribesWithTenThousandTermsAndSpeakers() async throws {
+        let provider = AzureSpeechTranscriptionProvider(configuration: try .init(
+            access: IntegrationAccess.provider("azure"), model: .maiTranscribe25,
+            modelOptions: .init(transcribeStyle: .clean), profanityFilter: AzureSpeechProfanityFilter.none
+        ))
+        let pcm = try FixtureAudio.pcm16("clip5_realtime_dictation_en.mp3", sampleRate: 16_000)
+        let audio = try TranscriptionAudio(data: PCM16WAVFile.data(pcmData: pcm, sampleRate: 16_000),
+            fileName: "fixture.wav", mimeType: "audio/wav", fileExtension: "wav")
+        let vocabulary = ["SpeechKit", "recording"] + (1...9_999).map { "T\($0)" }
+        let batch = try await provider.transcribe(.init(audio: audio, languageHints: ["en"], customVocabulary: vocabulary))
+        try assertAnchors(batch.text)
+        #expect(batch.warnings.count == 1)
+        let phrases = try await provider.transcribeSpeakers(.init(audio: audio, languageHints: ["en"], customVocabulary: vocabulary),
+            uploadFinished: { _ in })
+        try assertAnchors(phrases.map(\.text).joined(separator: " "))
+        #expect(phrases.allSatisfy { $0.speaker >= 0 && !$0.words.isEmpty })
+    }
+
     private func assertAnchors(_ text: String) throws {
         let normalized = text.lowercased()
         let count = ["paste", "final", "sentence", "recording", "stop"].filter { normalized.contains($0) }.count
