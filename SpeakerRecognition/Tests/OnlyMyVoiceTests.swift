@@ -342,18 +342,19 @@ struct VoiceProfileTests {
         #expect(try #require(profile.trustedMean).similarity(to: axis(0)) > 0.99)
     }
 
-    @Test func oneSampleBetweenTwoSpeakersCannotBreakATie() {
+    @Test(arguments: [(6, 1), (11, 2), (10, 4)])
+    func ambiguousSamplesCannotBreakATie(perSpeaker: Int, ambiguous: Int) {
         var profile = VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion, createdAt: .now)
-        for _ in 0..<6 {
+        for _ in 0..<perSpeaker {
             profile.learn(axis(0))
             profile.learn(axis(1))
         }
-        profile.learn(axis(0, 1, plus: 1, 1))
+        for _ in 0..<ambiguous { profile.learn(axis(0, 1, plus: 1, 1)) }
         #expect(!profile.isTrusted)
     }
 
     @Test func legacySamplesSurviveAnOldMissAndARoundTrip() throws {
-        let saved: [String: Any] = [
+        var saved: [String: Any] = [
             "modelVersion": SpeakerEmbedder.modelVersion, "createdAt": 1, "historySince": 0, "candidates": [],
             "exemplars": Array(repeating: ["values": [1, 0]], count: 24),
             "recentMatches": [true, true, true, true, true, false, true, true, true, true]
@@ -364,6 +365,10 @@ struct VoiceProfileTests {
         profile.learn(SpeakerEmbedding(normalizing: [0, 1]))
         let restored = try JSONDecoder().decode(VoiceProfile.self, from: JSONEncoder().encode(profile))
         #expect(restored == profile && restored.samples.count == 24 && restored.isTrusted)
+
+        saved["recentMatches"] = Array(repeating: false, count: 6) + Array(repeating: true, count: 4)
+        let disputed = try JSONDecoder().decode(VoiceProfile.self, from: JSONSerialization.data(withJSONObject: saved))
+        #expect(!disputed.isTrusted && disputed.historySince == disputed.createdAt)
     }
 
     @Test func theStoreKeepsTheProfileOutOfBackupsAndForgetsItWhenTheModelChanges() async throws {

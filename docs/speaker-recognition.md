@@ -218,7 +218,7 @@ Thirty of the 32 ordinary request flags are also withheld by the standalone
 gate and do not teach, even after their single-speaker replies. A successful
 labelled pass can only withhold learning: at most one speaker and no dropped
 labels are required, and the standalone coherence gate always applies. Multiple
-speakers skip both exemplars and trust observations. Eight of 34 cached-labelled
+speakers prevent learning. Eight of 34 cached-labelled
 recordings that pass the standalone gate have multiple labels and are therefore
 also vetoed by the reply.
 
@@ -349,11 +349,12 @@ backup and sync. Other speakers can contribute samples. Sharing a device
 can change the dominant voice.
 
 A sample needs at least five matches, counting itself, and a strict majority
-of the window at 0.50 cosine similarity. Within that group, keep samples
-matching a majority of the others at the 0.35 same-voice threshold. At least five samples and a strict majority
-of the original window must remain. Their normalized mean represents the
-owner. This keeps one sample between two distinct groups from joining them,
-while tolerating a weak pair in an otherwise coherent voice.
+of the window at 0.50 cosine similarity. Within that group, two samples
+below the 0.35 same-voice threshold conflict. Exclude the less supported one,
+or both on equal support. At least five samples and a strict majority of
+the original window must remain. Their normalized mean represents the owner.
+This prevents ambiguous samples from joining two evenly split voices while
+tolerating an isolated weak pair in an otherwise coherent voice.
 Without a clear majority, filtering keeps everyone. A clear majority still
 needs a recognized speaker in the recording before any words can be removed.
 
@@ -361,8 +362,10 @@ This replaces the frozen template, perfect streak and miss counter. Relaxing
 the streak would still allow unrelated misses to disable a well-supported
 profile. The previous format stored selected exemplars or initial candidates.
 Those embeddings seed the window in their stored order. They are biased toward
-the previously learned voice and roll out as fresh samples arrive. Old match
-flags carry no voice evidence and are ignored. Forget My Voice and model changes
+the previously learned voice and roll out as fresh samples arrive. If a full legacy
+window lacks a majority of matches, its selected exemplars would misrepresent
+that evidence. Learn from new dictations in that case, since replaying the
+older history could restore the same disputed voice. Forget My Voice and model changes
 still clear the profile. The forget date fences late work and applies to the
 oldest history used.
 
@@ -384,8 +387,7 @@ costs. The calibration above recommends `min(6 s, 4 s + 5 ms per second of
 audio)` for Mumla's retained-audio transport; the caller applies that policy.
 A second device upload needs its own measured budget. A request triggered by
 the transcript starts when the budget does, so the whole labelled reply must fit
-inside it; the measured reply times above were taken from request start. The profile format is
-preserved. The producer admission cap bounds a previously unbounded backlog.
+inside it; the measured reply times above were taken from request start. The producer admission cap bounds a previously unbounded backlog.
 Batch filtering now always preserves the caller's original text when no label
 is dropped, including empty or unjudged labelled replies.
 
@@ -401,6 +403,10 @@ loads, builds and device performance are separate evidence. App wire decoding
 and session integration remain consumer tests.
 
 ## Release compatibility
+
+SpeechKit 0.14 reads the old voice profile. After the first new write, older
+versions sharing that app directory will discard the unrecognized local
+profile and have to relearn. The recording library format is unchanged.
 
 The integration release removes Azure's unused `diarization` configuration flag
 in favor of explicit speaker-attributed transcription. This is a source-breaking

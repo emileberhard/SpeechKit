@@ -24,9 +24,16 @@ nonisolated public struct VoiceProfile: Codable, Equatable, Sendable {
         if values.contains(.samples) {
             samples = try values.decode([SpeakerEmbedding].self, forKey: .samples)
         } else {
-            enum Legacy: CodingKey { case candidates, exemplars }
+            enum Legacy: CodingKey { case candidates, exemplars, recentMatches }
             let old = try decoder.container(keyedBy: Legacy.self)
-            samples = try old.decode([SpeakerEmbedding].self, forKey: .exemplars) + old.decode([SpeakerEmbedding].self, forKey: .candidates)
+            let matches = try old.decode([Bool].self, forKey: .recentMatches)
+            let exemplars = try old.decode([SpeakerEmbedding].self, forKey: .exemplars)
+            let candidates = try old.decode([SpeakerEmbedding].self, forKey: .candidates)
+            if matches.count == 10 && matches.count(where: { $0 }) <= matches.count / 2 {
+                historySince = createdAt
+            } else {
+                samples = exemplars + candidates
+            }
         }
     }
 
@@ -36,15 +43,16 @@ nonisolated public struct VoiceProfile: Codable, Equatable, Sendable {
     var trustedMean: SpeakerEmbedding? {
         let required = max(Self.minimumSupport, samples.count / 2 + 1)
         guard samples.count >= required else { return nil }
-        let majority = samples.filter { sample in
-            samples.count { sample.similarity(to: $0) >= Self.learningThreshold } >= required
-        }
-        let consistent = majority.filter { sample in
-            let matches = majority.count { sample.similarity(to: $0) >= VoiceFilter.sameVoiceThreshold }
-            return matches - 1 > (majority.count - 1) / 2
+        let majority = samples.map { sample in
+            (sample: sample, support: samples.count { sample.similarity(to: $0) >= Self.learningThreshold })
+        }.filter { $0.support >= required }
+        let consistent = majority.filter { candidate in
+            majority.allSatisfy { other in
+                candidate.support > other.support || candidate.sample.similarity(to: other.sample) >= VoiceFilter.sameVoiceThreshold
+            }
         }
         guard consistent.count >= required else { return nil }
-        return SpeakerEmbedding.mean(of: consistent)
+        return SpeakerEmbedding.mean(of: consistent.map(\.sample))
     }
 
     mutating func learn(_ sample: SpeakerEmbedding) {

@@ -196,7 +196,7 @@ The relay contract:
 ### Swift Package Manager
 
 ```swift
-.package(url: "https://github.com/emileberhard/SpeechKit.git", exact: "0.12.0")
+.package(url: "https://github.com/emileberhard/SpeechKit.git", exact: "0.14.0")
 ```
 
 ### Tuist project usage
