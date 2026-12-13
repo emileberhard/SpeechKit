@@ -39,10 +39,12 @@ nonisolated public struct VoiceProfile: Codable, Equatable, Sendable {
         let majority = samples.filter { sample in
             samples.count { sample.similarity(to: $0) >= Self.learningThreshold } >= required
         }
-        guard majority.count >= required, majority.allSatisfy({ sample in
-            majority.allSatisfy { sample.similarity(to: $0) >= VoiceFilter.sameVoiceThreshold }
-        }) else { return nil }
-        return SpeakerEmbedding.mean(of: majority)
+        let consistent = majority.filter { sample in
+            let matches = majority.count { sample.similarity(to: $0) >= VoiceFilter.sameVoiceThreshold }
+            return matches - 1 > (majority.count - 1) / 2
+        }
+        guard consistent.count >= required else { return nil }
+        return SpeakerEmbedding.mean(of: consistent)
     }
 
     mutating func learn(_ sample: SpeakerEmbedding) {

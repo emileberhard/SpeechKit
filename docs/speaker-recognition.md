@@ -349,10 +349,11 @@ backup and sync. Other speakers can contribute samples. Sharing a device
 can change the dominant voice.
 
 A sample needs at least five matches, counting itself, and a strict majority
-of the window at 0.50 cosine similarity. At least five samples and a strict
-majority must qualify. If any two of those samples fail the 0.35 same-voice
-check, the result is ambiguous. Otherwise their normalized mean represents the
-owner. This keeps a sample between two distinct groups from joining them.
+of the window at 0.50 cosine similarity. Within that group, keep samples
+matching a majority of the others at the 0.35 same-voice threshold. At least five samples and a strict majority
+of the original window must remain. Their normalized mean represents the
+owner. This keeps one sample between two distinct groups from joining them,
+while tolerating a weak pair in an otherwise coherent voice.
 Without a clear majority, filtering keeps everyone. A clear majority still
 needs a recognized speaker in the recording before any words can be removed.
 

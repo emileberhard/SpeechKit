@@ -334,6 +334,14 @@ struct VoiceProfileTests {
         #expect(voice.similarity(to: axis(1)) == 0)
     }
 
+    @Test func aWeakPairCannotVetoTheRestOfTheVoice() throws {
+        var profile = VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion, createdAt: .now)
+        for _ in 0..<6 { profile.learn(axis(0)) }
+        profile.learn(axis(0, 0.7, plus: 1, 0.7))
+        profile.learn(axis(0, 0.7, plus: 1, -0.7))
+        #expect(try #require(profile.trustedMean).similarity(to: axis(0)) > 0.99)
+    }
+
     @Test func oneSampleBetweenTwoSpeakersCannotBreakATie() {
         var profile = VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion, createdAt: .now)
         for _ in 0..<6 {
