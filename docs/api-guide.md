@@ -958,6 +958,8 @@ gate.
 
 `VoiceProfileStore(accountDirectory:)` owns the local file. Apps supply an
 isolated directory per account and call `retire()` before replacing its owner.
+`VoiceProfile.isTrusted` indicates a clear majority among up to 24 recent
+eligible samples. Read the profile again to observe subsequent learning.
 `forget(learnedBefore:)` fences earlier checks and learning. History replay uses
 `beginHistory()`, `VoiceHistory.learn(from:in:decode:)`, then
 `learnHistory(_:in:)`; the decoder returns 16 kHz mono PCM16 from a caller-owned

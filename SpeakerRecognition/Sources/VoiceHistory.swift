@@ -24,7 +24,6 @@ nonisolated public struct VoiceHistoryCandidate: Sendable {
 
 nonisolated public struct VoiceHistory: Sendable {
     private static let recordingLimit = 100
-    private static let candidateLimit = 30
     private static let longestRecording: TimeInterval = 120
 
     public private(set) var candidates: [VoiceHistoryCandidate] = []
@@ -42,7 +41,7 @@ nonisolated public struct VoiceHistory: Sendable {
         var history = VoiceHistory()
         guard !eligible.isEmpty else { return history }
         let embedder = try SpeakerEmbedder(modelURL: try SpeakerEmbedder.requireModelURL())
-        for recording in eligible where history.candidates.count < candidateLimit {
+        for recording in eligible where history.candidates.count < VoiceProfile.capacity {
             try Task.checkCancellation()
             history.checked += 1
             let pcm: Data

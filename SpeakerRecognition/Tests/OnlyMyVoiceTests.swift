@@ -155,10 +155,10 @@ struct VoiceWatchTests {
         #expect(try await recording.learningCandidate() != nil)
     }
 
-    @Test func aCoherentMismatchRepairsATrustedFrozenProfile() async throws {
+    @Test func aDifferentSpeakerCanBecomeTheMajority() async throws {
         var profile = VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion, createdAt: .distantPast)
-        for _ in 0..<40 { profile.learn(axis(0), at: .distantPast) }
-        #expect(profile.isTrusted && profile.isFrozen)
+        for _ in 0..<24 { profile.learn(axis(0)) }
+        #expect(profile.isTrusted)
         let embedder = try SpeakerFixtures.embedder()
         let other = try SpeakerFixtures.speech("en-developer-message")
         var listener = VoiceListener(embedder: embedder, profile: profile.trustedMean)
@@ -167,11 +167,13 @@ struct VoiceWatchTests {
         #expect(!recording.requestsLabels)
         #expect(!recording.containsMixedVoices)
         let candidate = try #require(try await recording.learningCandidate())
-        #expect(candidate.similarity(to: try #require(profile.mean)) < VoiceFilter.sameVoiceThreshold)
-        for _ in 0..<7 { profile.learn(candidate, at: .now) }
-        #expect(profile.isFrozen && !profile.isTrusted)
-        profile.learn(candidate, at: .now)
-        #expect(profile.mean == nil && !profile.isTrusted)
+        #expect(candidate.similarity(to: try #require(profile.trustedMean)) < VoiceFilter.sameVoiceThreshold)
+        for _ in 0..<11 { profile.learn(candidate) }
+        #expect(try #require(profile.trustedMean).similarity(to: axis(0)) > 0.99)
+        profile.learn(candidate)
+        #expect(!profile.isTrusted)
+        profile.learn(candidate)
+        #expect(try #require(profile.trustedMean).similarity(to: candidate) > 0.99)
     }
 
     @Test func anotherVoiceIsHeardOnlyWhenOneSpeaks() async throws {
@@ -320,53 +322,40 @@ struct VoiceProfileTests {
         axis(index, 1, plus: 10 + seed, 0.2)
     }
 
-    private func readyProfile() -> VoiceProfile {
+    @Test func anOutlierNeitherDefinesNorDisablesTheVoice() throws {
         var profile = VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion, createdAt: .now)
-        for seed in 0..<5 { profile.learn(near(0, seed), at: .now) }
-        return profile
+        for seed in 0..<4 { profile.learn(near(0, seed)) }
+        profile.learn(axis(1))
+        #expect(!profile.isTrusted)
+        profile.learn(near(0, 4))
+        profile.learn(axis(2))
+        let voice = try #require(profile.trustedMean)
+        #expect(voice.similarity(to: axis(0)) > 0.9)
+        #expect(voice.similarity(to: axis(1)) == 0)
     }
 
-    @Test func fiveConsistentCandidatesMakeItReadyAndAnOutlierIsDropped() throws {
+    @Test func oneSampleBetweenTwoSpeakersCannotBreakATie() {
         var profile = VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion, createdAt: .now)
-        for seed in 0..<4 { profile.learn(near(0, seed), at: .now) }
-        profile.learn(axis(1), at: .now)
-        #expect(profile.mean == nil && profile.candidates.count == 4)
-        profile.learn(near(0, 4), at: .now)
-        #expect(profile.mean != nil && profile.exemplars.count == 5)
-        #expect(try #require(profile.mean).similarity(to: axis(0)) > 0.9)
+        for _ in 0..<6 {
+            profile.learn(axis(0))
+            profile.learn(axis(1))
+        }
+        profile.learn(axis(0, 1, plus: 1, 1))
+        #expect(!profile.isTrusted)
     }
 
-    @Test func aReadyProfileAcceptsOnlyItsOwnVoiceAndFreezes() {
-        var profile = readyProfile()
-        profile.learn(axis(1), at: .now)
-        #expect(profile.exemplars.count == 5)
-        for seed in 5..<40 { profile.learn(near(0, seed), at: .now) }
-        #expect(profile.isFrozen && profile.exemplars.count == VoiceProfile.maximumExemplars)
-    }
-
-    @Test func itIsTrustedOnlyOnceTheLastTenDictationsMatch() {
-        var profile = readyProfile()
-        for seed in 5..<14 { profile.learn(near(0, seed), at: .now) }
-        #expect(profile.mean != nil && !profile.isTrusted && profile.trustedMean == nil)
-        profile.learn(near(0, 14), at: .now)
-        #expect(profile.isTrusted && profile.trustedMean != nil)
-    }
-
-    @Test(arguments: [2, 5])
-    func aDeviceSharedWithAnotherPersonNeverTrustsTheProfile(everyNth: Int) {
-        var profile = readyProfile()
-        for seed in 5..<80 { profile.learn(seed.isMultiple(of: everyNth) ? near(1, seed) : near(0, seed), at: .now) }
-        #expect(profile.mean != nil && !profile.isTrusted)
-    }
-
-    @Test func aProfileThatStopsMatchingStartsOver() {
-        var profile = readyProfile()
-        for seed in 5..<15 { profile.learn(near(0, seed), at: .now) }
-        for seed in 0..<7 { profile.learn(near(1, seed), at: .now) }
-        #expect(profile.mean != nil && !profile.isTrusted)
-        let resetAt = Date.now
-        profile.learn(near(1, 7), at: resetAt)
-        #expect(profile.mean == nil && profile.candidates.isEmpty && profile.createdAt == resetAt)
+    @Test func legacySamplesSurviveAnOldMissAndARoundTrip() throws {
+        let saved: [String: Any] = [
+            "modelVersion": SpeakerEmbedder.modelVersion, "createdAt": 1, "historySince": 0, "candidates": [],
+            "exemplars": Array(repeating: ["values": [1, 0]], count: 24),
+            "recentMatches": [true, true, true, true, true, false, true, true, true, true]
+        ]
+        var profile = try JSONDecoder().decode(VoiceProfile.self, from: JSONSerialization.data(withJSONObject: saved))
+        #expect(profile.isTrusted)
+        #expect(profile.learnedSince == Date(timeIntervalSinceReferenceDate: 0))
+        profile.learn(SpeakerEmbedding(normalizing: [0, 1]))
+        let restored = try JSONDecoder().decode(VoiceProfile.self, from: JSONEncoder().encode(profile))
+        #expect(restored == profile && restored.samples.count == 24 && restored.isTrusted)
     }
 
     @Test func theStoreKeepsTheProfileOutOfBackupsAndForgetsItWhenTheModelChanges() async throws {
@@ -376,12 +365,12 @@ struct VoiceProfileTests {
 
         let store = VoiceProfileStore(accountDirectory: directory)
         for seed in 0..<5 { try await store.learn(near(0, seed), startedAt: .now) }
-        #expect(try await VoiceProfileStore(accountDirectory: directory).profile().mean != nil)
+        #expect(try await VoiceProfileStore(accountDirectory: directory).profile().trustedMean != nil)
         #expect(try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
 
         try await store.forget(learnedBefore: .now.addingTimeInterval(1))
         #expect(!FileManager.default.fileExists(atPath: file.path))
-        #expect(try await store.profile().mean == nil)
+        #expect(try await store.profile().trustedMean == nil)
 
         try JSONEncoder().encode(VoiceProfile(modelVersion: "an-older-model", createdAt: .now)).write(to: file)
         #expect(try await VoiceProfileStore(accountDirectory: directory).profile().modelVersion == SpeakerEmbedder.modelVersion)
@@ -396,9 +385,9 @@ struct VoiceProfileTests {
 
         let store = VoiceProfileStore(accountDirectory: directory)
         await #expect(throws: VoiceFilterError.profileUnreadable) { try await store.profile() }
-        #expect(try await store.profile().candidates.isEmpty)
+        #expect(try await store.profile().samples.isEmpty)
         try await store.learn(near(0, 0), startedAt: .now)
-        #expect(try await VoiceProfileStore(accountDirectory: directory).profile().candidates.count == 1)
+        #expect(try await VoiceProfileStore(accountDirectory: directory).profile().samples.count == 1)
     }
 
     @Test func aProfileSavedBeforeHistoryLearningStillLoads() async throws {
@@ -427,7 +416,7 @@ struct VoiceProfileTests {
 
         try await store.forget(learnedBefore: .now.addingTimeInterval(1))
         #expect(try await store.learnHistory(history, in: window) == nil)
-        #expect(try await store.profile().mean == nil)
+        #expect(try await store.profile().trustedMean == nil)
     }
 
     @Test func aForgetThatArrivesAfterHistoryLearningStillForgetsIt() async throws {
@@ -439,7 +428,7 @@ struct VoiceProfileTests {
         _ = try #require(try await store.learnHistory(history, in: window))
 
         try await store.forget(learnedBefore: window.end.addingTimeInterval(-50))
-        #expect(try await store.profile().mean == nil)
+        #expect(try await store.profile().trustedMean == nil)
     }
 
     @Test func aTrustedProfileSkipsHistory() async throws {
@@ -465,7 +454,7 @@ struct VoiceProfileTests {
         let history = (0..<5).map { VoiceHistoryCandidate(embedding: near(0, $0), startedAt: forgottenAt.addingTimeInterval(-1)) }
 
         let learned = try #require(try await store.learnHistory(history, in: window))
-        #expect(learned.candidates.isEmpty && learned.mean == nil && learned.learnedSince == createdAt)
+        #expect(learned.samples.isEmpty && learned.trustedMean == nil && learned.learnedSince == createdAt)
         #expect(try await store.beginHistory() == nil)
     }
 
@@ -476,15 +465,15 @@ struct VoiceProfileTests {
         let started = Date.now
         for seed in 0..<5 { try await store.learn(near(0, seed), startedAt: started) }
         try await store.forget(learnedBefore: started.addingTimeInterval(-60))
-        #expect(try await store.profile().mean != nil)
+        #expect(try await store.profile().trustedMean != nil)
 
         let forgottenAt = Date.now.addingTimeInterval(1)
         try await store.forget(learnedBefore: forgottenAt)
-        #expect(try await store.profile().mean == nil)
+        #expect(try await store.profile().trustedMean == nil)
         try await store.learn(near(0, 5), startedAt: started)
-        #expect(try await store.profile().candidates.isEmpty)
+        #expect(try await store.profile().samples.isEmpty)
         try await store.learn(near(0, 6), startedAt: forgottenAt.addingTimeInterval(1))
-        #expect(try await VoiceProfileStore(accountDirectory: directory).profile().candidates.count == 1)
+        #expect(try await VoiceProfileStore(accountDirectory: directory).profile().samples.count == 1)
     }
 }
 

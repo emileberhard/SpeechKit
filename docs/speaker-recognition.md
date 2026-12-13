@@ -201,9 +201,7 @@ corpus's operating point, not a guarantee for every person or microphone.
 Profile mismatch does not veto learning. Without labels, only profile-independent piece or
 window evidence does. A window is supported when another window reaches 0.50
 against it. Two supported windows below 0.05 against each other establish a
-second voice; the original 0.35 piece rule remains in force. The synthetic regression starts with a trusted,
-frozen wrong profile, feeds a coherent mismatching recording through the real
-listener, and proves that eight trust misses still reset it. Learning and label
+second voice; the original 0.35 piece rule remains in force. The original regression tested the former eight-miss reset. Learning and label
 requests deliberately use different signals. On 340 ordinary recordings, the
 original gate admits 206 learning candidates (60.6%). Applying the 0.35 piece
 bar to a single 2 s window admitted only 186 (54.7%): twenty extra recordings
@@ -344,69 +342,38 @@ at most 0.01.
 
 ### Voice profile
 
-`VoiceProfile` is a value holding up to 24 exemplar embeddings and the model
-version that made them. `VoiceProfileStore` keeps it in one file of about 25 KB
-in the caller-supplied isolated directory. The app selects its account
-partition; no app path or account identity belongs to the package. The file is excluded from backup, uses
-`completeUntilFirstUserAuthentication`, and is never added to an outbox. Each
-account's profile stays dormant while another account is signed in. Deleting
-the iOS app deletes the file; on macOS it stays in Application Support until
-Forget My Voice.
+A personal dictation device usually has one frequent speaker. Each eligible
+recording contributes one embedding, regardless of duration. The newest 24
+form a rolling sample in the app's local account directory, excluded from
+backup and sync. Other speakers can contribute samples. Sharing a device
+can change the dominant voice.
 
-- **Learning** from a dictation requires a transcript with words that marks no
-  other speaker,
-  at least 5 s of speech and no profile-independent
-  evidence of mixed voices: the original piece comparison uses 0.35, while the window rule requires
-  two supported windows below 0.05 against each other, each supported by another
-  window at 0.50. A successful labelled pass can only withhold learning:
-  at most one attributed speaker and no dropped labels are required, and the
-  standalone coherence gate always applies. Multiple speakers skip both
-  exemplars and trust observations. A mismatch with
-  the profile alone never vetoes learning. After delivery, one embedding of up
-  to 10 s of speech becomes a candidate. Trust observations run even after the
-  exemplar set freezes, so eight coherent misses in ten still reset a wrong
-  profile.
-- **Ready** requires five candidates that each reach the learning threshold
-  against the mean of the other four. The learning threshold is stricter than
-  the same-voice threshold, at 0.5. A candidate that fails is dropped, so one
-  dictation by someone else delays readiness without defining the profile.
-- **Updates** accept a candidate whose mean of its three best matches reaches
-  the learning threshold. The profile freezes at 24 exemplars, so it cannot
-  drift and stops costing work.
-- **Trust:** a ready profile also records whether each of the last 10
-  candidates reached the same-voice threshold against it. Filtering and the
-  `speakers` modes use it only once all 10 did, so a profile learned from
-  someone else is never used, and a device two people share is rarely
-  trusted: about a third of the time when the other person makes 10% of the
-  one-voice dictations, 3% at 30%. While it is trusted, a dictation by the
-  other person in which the owner is audible keeps the owner's words and drops
-  theirs. When 8 of the last 10 miss, the profile starts over.
-- **Deletion** happens on Forget My Voice and when the model version changes;
-  learning then starts again. Forget My Voice writes its time to the KVS key
-  `voiceForgottenAt`, and every device deletes a profile that learned from
-  anything before it (`learnedSince`) and ignores candidates from dictations
-  that started before it. Selecting
-  Everyone stops using and learning the profile but keeps it.
-- **History:** once per profile, while Only Mine is selected,
-  `VoiceHistory.learn` replays the newest 100 originals already on
-  the device, including ones downloaded from other devices but never
-  downloading any, that started after Forget My Voice, finished before the
-  profile was created and last 5 seconds to 2 minutes. The store owns that
-  window. They go through `VoiceListener`, the same path as live dictation, so
-  the same audio rules pick candidates. Replay has no transcripts, so the
-  transcript gate does not apply: a recording without words can still become a
-  candidate and count as a trust miss. In the 2026-11-13 replay 4 of 192
-  candidates were such recordings, so about one replay in five would end with a
-  miss among the last ten and stay untrusted for up to ten more dictations.
-  Closing it needs the transcript on `VoiceHistoryRecording`, so the rule keeps
-  one owner. Up to 30 are applied oldest first in one
-  write that sets `historySince` to the oldest one's start, so a later Forget
-  My Voice still deletes them. A profile that was replaced meanwhile, already
-  learned from history or already trusted takes nothing, an account switch
-  cancels the pass, and an interrupted pass runs again at the next launch.
-  Existing users are trusted on the first launch instead of after about 15
-  dictations, and a speaker-model change relearns instead of starting over.
+A sample needs at least five matches, counting itself, and a strict majority
+of the window at 0.50 cosine similarity. At least five samples and a strict
+majority must qualify. If any two of those samples fail the 0.35 same-voice
+check, the result is ambiguous. Otherwise their normalized mean represents the
+owner. This keeps a sample between two distinct groups from joining them.
+Without a clear majority, filtering keeps everyone. A clear majority still
+needs a recognized speaker in the recording before any words can be removed.
 
+This replaces the frozen template, perfect streak and miss counter. Relaxing
+the streak would still allow unrelated misses to disable a well-supported
+profile. The previous format stored selected exemplars or initial candidates.
+Those embeddings seed the window in their stored order. They are biased toward
+the previously learned voice and roll out as fresh samples arrive. Old match
+flags carry no voice evidence and are ignored. Forget My Voice and model changes
+still clear the profile. The forget date fences late work and applies to the
+oldest history used.
+
+Live learning requires words, no marked speaker change, at least five seconds
+of detected speech and no mixed-voice evidence. Multiple attributed speakers
+or dropped labels also veto learning. A coherent mismatch remains eligible.
+One embedding uses up to ten seconds of speech. Once per profile, the store
+can seed from up to 100 locally available originals of 5–120 seconds from
+before profile creation and after any forget date. Replay sees audio only,
+so noise may still qualify. It takes the newest 24 candidates and places
+them before live samples. A profile that became trusted during replay skips
+the older samples. The store records completion and rejects stale windows.
 
 ## Transport budget
 

@@ -118,10 +118,12 @@ credentials, personal configuration, raw provider output or recordings.
   actor invokes them, such as the player's playback callbacks.
 - Speaker recognition separates profile contrast (whether labels are useful)
   from profile-independent voice coherence (whether a recording may teach).
-  Coherent mismatches must still reach trust observations after exemplars freeze.
+  Keep the newest 24 eligible samples, including coherent mismatches. Derive
+  the owner from a strict majority. Ties and conflicting voices keep everyone.
+  Older history must never evict a newer live sample.
   A transcript without words, or one that marks another speaker, never
   teaches. A successful labelled pass can only withhold learning: multiple speakers or
-  any dropped label skip both exemplars and trust observations. The standalone
+  any dropped label prevent learning. The standalone
   coherence gate always applies, including when the reply attributes all speech
   to one speaker.
   The caller states whether its transcript breaks lines at speaker turns; the

@@ -2,18 +2,13 @@ import Foundation
 import os
 
 nonisolated public struct VoiceProfile: Codable, Equatable, Sendable {
-    static let learningThreshold: Float = 0.5
-    static let readyCandidates = 5
-    static let maximumExemplars = 24
-    private static let updateMatches = 3
-    private static let recentWindow = 10
-    private static let resetMisses = 8
+    static let capacity = 24
+    private static let minimumSupport = 5
+    private static let learningThreshold: Float = 0.5
 
     let modelVersion: String
     let createdAt: Date
-    private(set) var candidates: [SpeakerEmbedding] = []
-    private(set) var exemplars: [SpeakerEmbedding] = []
-    private(set) var recentMatches: [Bool] = []
+    private(set) var samples: [SpeakerEmbedding] = []
     private(set) var historySince: Date?
 
     init(modelVersion: String, createdAt: Date) {
@@ -21,44 +16,42 @@ nonisolated public struct VoiceProfile: Codable, Equatable, Sendable {
         self.createdAt = createdAt
     }
 
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        modelVersion = try values.decode(String.self, forKey: .modelVersion)
+        createdAt = try values.decode(Date.self, forKey: .createdAt)
+        historySince = try values.decodeIfPresent(Date.self, forKey: .historySince)
+        if values.contains(.samples) {
+            samples = try values.decode([SpeakerEmbedding].self, forKey: .samples)
+        } else {
+            enum Legacy: CodingKey { case candidates, exemplars }
+            let old = try decoder.container(keyedBy: Legacy.self)
+            samples = try old.decode([SpeakerEmbedding].self, forKey: .exemplars) + old.decode([SpeakerEmbedding].self, forKey: .candidates)
+        }
+    }
+
     public var learnedSince: Date { historySince ?? createdAt }
-    public var isTrusted: Bool { recentMatches.count == Self.recentWindow && !recentMatches.contains(false) }
-    var isFrozen: Bool { exemplars.count >= Self.maximumExemplars }
-    var mean: SpeakerEmbedding? { SpeakerEmbedding.mean(of: exemplars) }
-    var trustedMean: SpeakerEmbedding? { isTrusted ? mean : nil }
+    public var isTrusted: Bool { trustedMean != nil }
 
-    mutating func learn(_ candidate: SpeakerEmbedding, at date: Date) {
-        guard let mean else { return collect(candidate) }
-        recentMatches = Array((recentMatches + [candidate.similarity(to: mean) >= VoiceFilter.sameVoiceThreshold]).suffix(Self.recentWindow))
-        if recentMatches.count(where: { !$0 }) >= Self.resetMisses {
-            self = VoiceProfile(modelVersion: modelVersion, createdAt: date)
-            return
+    var trustedMean: SpeakerEmbedding? {
+        let required = max(Self.minimumSupport, samples.count / 2 + 1)
+        guard samples.count >= required else { return nil }
+        let majority = samples.filter { sample in
+            samples.count { sample.similarity(to: $0) >= Self.learningThreshold } >= required
         }
-        guard !isFrozen else { return }
-        let best = exemplars.map { candidate.similarity(to: $0) }.sorted(by: >).prefix(Self.updateMatches)
-        if best.reduce(0, +) / Float(best.count) >= Self.learningThreshold { exemplars.append(candidate) }
+        guard majority.count >= required, majority.allSatisfy({ sample in
+            majority.allSatisfy { sample.similarity(to: $0) >= VoiceFilter.sameVoiceThreshold }
+        }) else { return nil }
+        return SpeakerEmbedding.mean(of: majority)
     }
 
-    mutating func learnHistory(_ candidates: [VoiceHistoryCandidate], at date: Date) {
-        let since = candidates.map(\.startedAt).min() ?? createdAt
-        for candidate in candidates { learn(candidate.embedding, at: date) }
-        historySince = since
+    mutating func learn(_ sample: SpeakerEmbedding) {
+        samples = Array((samples + [sample]).suffix(Self.capacity))
     }
 
-    private mutating func collect(_ candidate: SpeakerEmbedding) {
-        candidates.append(candidate)
-        guard candidates.count >= Self.readyCandidates else { return }
-        let scores = candidates.indices.map { index in
-            var others = candidates
-            others.remove(at: index)
-            return SpeakerEmbedding.mean(of: others).map { candidates[index].similarity(to: $0) } ?? 0
-        }
-        guard let worst = scores.indices.min(by: { scores[$0] < scores[$1] }), scores[worst] < Self.learningThreshold else {
-            exemplars = candidates
-            candidates = []
-            return
-        }
-        candidates.remove(at: worst)
+    mutating func learnHistory(_ history: [VoiceHistoryCandidate]) {
+        samples = Array((history.map(\.embedding) + samples).suffix(Self.capacity))
+        historySince = history.map(\.startedAt).min() ?? createdAt
     }
 }
 
@@ -85,9 +78,7 @@ public actor VoiceProfileStore {
         try Task.checkCancellation()
         guard isCurrent(startedAt: startedAt) else { return }
         var profile = try loaded()
-        let before = profile
-        profile.learn(candidate, at: .now)
-        guard profile != before else { return }
+        profile.learn(candidate)
         try write(profile)
         cached = profile
     }
@@ -96,7 +87,7 @@ public actor VoiceProfileStore {
         var profile = try loaded()
         guard profile.historySince == nil else { return nil }
         guard !profile.isTrusted else {
-            profile.learnHistory([], at: .now)
+            profile.learnHistory([])
             try write(profile)
             cached = profile
             return nil
@@ -107,7 +98,8 @@ public actor VoiceProfileStore {
     public func learnHistory(_ candidates: [VoiceHistoryCandidate], in window: VoiceHistoryWindow) throws -> VoiceProfile? {
         var profile = try loaded()
         guard profile.createdAt == window.end, profile.historySince == nil else { return nil }
-        profile.learnHistory(candidates.filter { $0.startedAt >= forgottenAt ?? .distantPast }, at: .now)
+        let eligible = candidates.filter { $0.startedAt >= forgottenAt ?? .distantPast }
+        profile.learnHistory(profile.isTrusted ? [] : eligible)
         try write(profile)
         cached = profile
         return profile

@@ -26,7 +26,7 @@ struct VoiceCheckTests {
     private func trustedProfile() async throws -> VoiceProfile {
         var profile = VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion, createdAt: .now)
         let embedding = try await SpeakerFixtures.embedder().embedding(of: SpeakerFixtures.speech("en-teen-note"))
-        for _ in 0..<15 { profile.learn(embedding, at: .now) }
+        for _ in 0..<15 { profile.learn(embedding) }
         return profile
     }
 
@@ -43,7 +43,7 @@ struct VoiceCheckTests {
         let remark = Array(try SpeakerFixtures.speech("en-teen-note").prefix(16_000))
         var profile = VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion, createdAt: .now)
         let embedding = try await SpeakerFixtures.embedder().embedding(of: own)
-        for _ in 0..<15 { profile.learn(embedding, at: .now) }
+        for _ in 0..<15 { profile.learn(embedding) }
         let remarkStart = Duration.seconds(Double(own.count + 4_800 + 5_120) / 16_000)
         let phrases = [
             SpeakerPhrase(speaker: 0, text: "Mine.", words: [.zero ..< .seconds(Double(own.count) / 16_000)]),
@@ -226,7 +226,7 @@ struct VoiceCheckTests {
         let store = VoiceProfileStore(accountDirectory: directory)
         for _ in 0..<15 { try await store.learn(embedding, startedAt: .now) }
         let before = try await store.profile()
-        #expect(before.isTrusted && !before.isFrozen)
+        #expect(before.isTrusted)
         let samples = Array(other.prefix(64_000)) + Array(own.prefix(Int(ownSeconds * 16_000)))
         let split = 4_000
         let end = samples.count * 1_000 / 16_000
@@ -349,7 +349,7 @@ struct VoiceCheckTests {
         #expect(failures.withLock { $0 } == 0)
         store.retire()
         try await store.learn(SpeakerEmbedding(normalizing: [1, 0]), startedAt: .now)
-        #expect(try await store.profile().candidates.isEmpty)
+        #expect(try await store.profile().samples.isEmpty)
     }
     @Test(.timeLimit(.minutes(1)))
     func cancellingAfterDeliveryStillLearnsTheRecording() async throws {
@@ -363,9 +363,9 @@ struct VoiceCheckTests {
         await check.finish { _ in throw VoiceFilterError.voicesUnavailable }
         let result = try await check.resolve(everyone: "Everyone.", linesAreSpeakerTurns: true, waitingUpTo: .seconds(2))
         await check.cancel()
-        while try await store.profile().candidates.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        while try await store.profile().samples.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #expect(result.text == "Everyone." && result.outcome.path == .undecided)
-        #expect(try await store.profile().candidates.count == 1)
+        #expect(try await store.profile().samples.count == 1)
         #expect(failures.withLock { $0 } == 0)
     }
 
@@ -407,7 +407,7 @@ struct VoiceCheckTests {
         let embedder = try SpeakerFixtures.embedder()
         let embedding = try await embedder.embedding(of: own)
         var profile = VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion, createdAt: .now)
-        for _ in 0..<15 { profile.learn(embedding, at: .now) }
+        for _ in 0..<15 { profile.learn(embedding) }
         let store = VoiceProfileStore(accountDirectory: directory)
         let check = try VoiceCheck(profile: profile, store: store, startedAt: .now,
                                   onFailure: { _, _ in Issue.record("Unexpected failure") })
@@ -457,7 +457,7 @@ struct VoiceCheckTests {
         check = nil
         while released != nil { try await Task.sleep(for: .milliseconds(10)) }
         #expect(result.text == everyone && result.outcome.path == .undecided)
-        #expect(try await store.profile().candidates.count == learned)
+        #expect(try await store.profile().samples.count == learned)
     }
 
     @Test(.timeLimit(.minutes(1)), arguments: [
@@ -489,7 +489,7 @@ struct VoiceCheckTests {
         #expect(result.labelRequest == (fetches == 1 ? .transcript : nil))
         check = nil
         while released != nil { try await Task.sleep(for: .milliseconds(10)) }
-        if fetches == 1 { #expect(try await store.profile().candidates.isEmpty) }
+        if fetches == 1 { #expect(try await store.profile().samples.isEmpty) }
     }
 
     @Test(.timeLimit(.minutes(1)), arguments: [
@@ -507,7 +507,7 @@ struct VoiceCheckTests {
         let store = VoiceProfileStore(accountDirectory: directory)
         for _ in 0..<15 { try await store.learn(embedding, startedAt: .now) }
         let before = try await store.profile()
-        #expect(before.isTrusted && !before.isFrozen)
+        #expect(before.isTrusted)
         var check: VoiceCheck? = try VoiceCheck(profile: before, store: store, startedAt: .now,
                                                onFailure: { _, _ in Issue.record("Unexpected failure") })
         weak let released = check
@@ -555,7 +555,7 @@ struct VoiceCheckTests {
         let deadline = ContinuousClock.now.advanced(by: .seconds(10))
         while released != nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         #expect(result.text == "Original." && released == nil)
-        #expect(try await store.profile().candidates.count == 1)
+        #expect(try await store.profile().samples.count == 1)
     }
 
     @Test(.timeLimit(.minutes(1)))

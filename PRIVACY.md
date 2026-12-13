@@ -17,7 +17,8 @@ CloudKit database, with the app's entitlements. It never selects a developer's
 container automatically. Archive replicas and exports remain app-owned files.
 
 Optional SpeakerRecognition keeps its voice profile in the caller's isolated
-local directory, excluded from backup. It has no upload or synchronization path
+local directory, excluded from backup. It retains voice embeddings from up to
+24 recent qualifying recordings, including voices outside the majority. It has no upload or synchronization path
 for that profile. Apps supply the identity boundary, Forget My Voice and any
 network operation that fetches speaker labels. Retiring the store and forgetting
 a capture revoke late filtering and learning; normal teardown after delivery
