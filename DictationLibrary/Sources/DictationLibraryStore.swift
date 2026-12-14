@@ -1063,9 +1063,9 @@ public actor DictationLibraryStore {
         }
     }
 
-    private func publish(_ record: CKRecord, lease: DictationAccountSession, folder: URL) async throws {
+    @discardableResult private func publish(_ record: CKRecord, lease: DictationAccountSession, folder: URL) async throws -> Bool {
         let name = record.recordID.recordName
-        guard !inFlightRecords.contains(name), try !Self.acknowledgements(folder).contains(name) else { return }
+        guard !inFlightRecords.contains(name), try !Self.acknowledgements(folder).contains(name) else { return false }
         try requireConfirmed(lease)
         let receipts = receiptGeneration
         inFlightRecords.insert(name)
@@ -1076,6 +1076,7 @@ public actor DictationLibraryStore {
         var acknowledged = try Self.acknowledgements(folder)
         acknowledged.insert(name)
         try capacity.write(acknowledged.sorted(), to: folder.appending(path: Self.acknowledgementFile))
+        return true
     }
 
     private func startEarlyResults() {
@@ -1087,7 +1088,7 @@ public actor DictationLibraryStore {
         while let lease = session, confirmed, let next = earlyResults.first {
             earlyResults[next.key] = nil
             do {
-                try await publishEarlyResult(next.key, captureID: next.value, lease: lease)
+                if try await publishEarlyResult(next.key, captureID: next.value, lease: lease), publishing { publishAgain = true }
             } catch is CancellationError {
                 break
             } catch {
@@ -1118,19 +1119,19 @@ public actor DictationLibraryStore {
         }
     }
 
-    private func publishEarlyResult(_ id: UUID, captureID: UUID, lease: DictationAccountSession) async throws {
+    @discardableResult private func publishEarlyResult(_ id: UUID, captureID: UUID, lease: DictationAccountSession) async throws -> Bool {
         let folder = files.folder(captureID, account: lease.accountIdentifier)
         let url = folder.appending(path: "results/\(id.uuidString).json")
-        guard FileManager.default.fileExists(atPath: url.path), Self.hasRecoverableAudio(folder, id: captureID) else { return }
+        guard FileManager.default.fileExists(atPath: url.path), Self.hasRecoverableAudio(folder, id: captureID) else { return false }
         let capture = try LibraryFiles.read(DictationCapture.self, at: folder.appending(path: "capture.json"))
-        guard capture.account?.accountIdentifier == lease.accountIdentifier else { return }
+        guard capture.account?.accountIdentifier == lease.accountIdentifier else { return false }
         let data = try Data(contentsOf: url)
         let result = try LibraryFiles.decode(DictationResultVersion.self, from: data)
         guard result.id == id, result.captureID == captureID else { throw DictationLibraryError.invalidRecord(DictationLibrarySchema.resultName(id)) }
-        guard result.sharesEarly else { return }
-        try await publish(DictationLibrarySchema.record(type: DictationLibrarySchema.resultRecordType, name: DictationLibrarySchema.resultName(id), payload: data, hash: LibraryFiles.hash(data)), lease: lease, folder: folder)
+        guard result.sharesEarly else { return false }
+        let sent = try await publish(DictationLibrarySchema.record(type: DictationLibrarySchema.resultRecordType, name: DictationLibrarySchema.resultName(id), payload: data, hash: LibraryFiles.hash(data)), lease: lease, folder: folder)
         staleCaptures.insert(captureID)
-        if publishing { publishAgain = true }
+        return sent
     }
 
     private static func hasRecoverableAudio(_ folder: URL, id: UUID) -> Bool {
@@ -1195,7 +1196,7 @@ public actor DictationLibraryStore {
             return
         }
         do {
-            if enabled { try group.enable(account: lease.accountIdentifier) }
+            if enabled { try group.enable(account: lease.accountIdentifier, now: .now) }
             else { try group.purge(account: lease.accountIdentifier, explicitOff: true, now: .now) }
         } catch {
             recentFailure = DictationLibraryError(error)
@@ -1228,6 +1229,7 @@ public actor DictationLibraryStore {
                 if fetched { try group.confirmOff(account: snapshot.accountIdentifier, now: .now) }
                 if try group.purge(account: snapshot.accountIdentifier, explicitOff: false, now: .now) { group.notify() }
             } else if fetched {
+                if try group.clearConfirmedOff(account: snapshot.accountIdentifier, fetchedAt: snapshot.refreshedAt) { group.notify() }
                 requestRecent(nil)
             }
         } catch {

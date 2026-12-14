@@ -286,6 +286,23 @@ separate local directory per container. The library never chooses a container.
   with the `DictationPlan` it ran under, in the capture's original account
   partition; it is `async` because it waits for the store's opening byte count.
   `publishPending()` creates deterministic records and is idempotent.
+  `DictationResultVersion` takes an optional `delivery` last:
+  `.selected` marks the version the user receives, `.unfiltered` the raw
+  parent an Only Mine child replaces, and `.retranscription` an explicit new
+  version; old data and other versions stay `nil`, and nil is omitted from the
+  encoded bytes. Persist the selected child first, with `parentResultID` set,
+  even when its text is empty, and retry with the same ID and bytes. A
+  `.selected` result whose text is nonempty and whose kind is not `failure`
+  is published on its own as soon as `addResult(_:)` stores it, provided the
+  capture belongs to the confirmed session and has recoverable audio (journal
+  samples or a sealed original); it does not wait for sealing or for another
+  capture's upload, and a pass retries it first. Every other result keeps
+  chunks, capture, results order. Receipts are merged into the capture's
+  durable set when each send completes, and a record in flight is never sent
+  twice. Call `publishPending()` after sealing and on lifecycle recovery as
+  before; it reconciles audio. `entry(for:)` reads one listed capture and
+  `unpublishedEntries()` the owned sealed captures still pending, both from the
+  capture index.
   Its returned `DictationPublicationStatus` includes `unverifiedCaptureCount`.
   The store retries publication itself: a failed pass or `refresh()`, or a
   failed profile fetch (even when the cached profile was served), schedules the
@@ -317,6 +334,38 @@ unconfirmed; it is not encoded, so a decoded plan has none. `status().failures`
   Profile edits require the editor's frozen account session.
   The containing app updates its local canonical dictionary through `updateDictionarySnapshot`;
   this changes no CloudKit vocabulary records.
+- Recent sharing (iOS containing apps): pass
+  `recent: .publisher(groupIdentifier:environment:)` in the producer that
+  should hand dictations to another app on the device, and
+  `.reader(groupIdentifier:environment:)` in the app that shows them. Both
+  name the same App Group (from host build configuration) and the same
+  environment (`"Production"` in ordinary builds, `"Development"` only in
+  isolated signed test builds); Mac apps pass nil. When the group cannot be
+  resolved the store works as before, recent calls throw
+  `recentSharingUnavailable`, and `status().recentSharingFailure` reports the
+  latest group failure. The publisher copies each confirmed, consenting
+  capture's selected result after it is saved and its sealed original after
+  sealing or recovery into the group, without waiting for CloudKit, and every
+  pass reconciles the newest captures. Consent is the profile's
+  `archiveEnabled` and the capture's frozen plan. `confirmedSession()` returns
+  the session only while the account is confirmed. `recentEvents()` yields once
+  at once and again, content-free and coalesced, on confirmation, profile and
+  sharing changes and on another app's writes; reread then and on activation.
+  `recentDictations(session:)` returns the account's items newest first by
+  result time (capture start for audio only), `[]` while sharing is off, and
+  throws `accountChanged` for a stale or unconfirmed lease; after identity is
+  confirmed it reads with the cached profile and does not wait for the profile
+  fetch. `copyRecentOriginal(for:to:session:)` verifies size and SHA-256 of the
+  open file into the caller's private destination, rechecks the account and
+  consent before returning, and returns false when the item or its audio is
+  missing. Call `setRecentSharingEnabled(_:session:)` when the user edits the
+  archive preference: off purges the account's group copy at once and blocks
+  writes until it is switched on again or a fetched profile has confirmed off
+  and a later fetch shows on; a stale cached profile never re-enables it.
+  Switching on shares only later dictations. The group keeps at most 32
+  captures, 1 MiB of manifest and 64 MiB in total, drops the oldest audio and
+  then the oldest text, expires copies seven days after capture, and purges a
+  departed account; either app cleans up at confirmation and before writing.
 - Errors: not signed in (`accountUnavailable`), not configured
   (`notConfigured`), cloud failure (`cloudFailure`) and `profileUnavailable` are
   distinct; all errors have user-facing `LocalizedError` text.
@@ -363,6 +412,19 @@ unconfirmed; it is not encoded, so a decoded plan has none. `status().failures`
   catalog. Keep the returned cursor (it is `Codable`) and pass it next time;
   `nil`, a cursor from another catalog generation, or a rebuilt catalog returns
   every entry with `isComplete` set, which means replace rather than merge.
+  Results whose capture has not arrived are catalogued too and returned in
+  `unpairedResults`; when the capture arrives its entry changes and carries
+  them. `entry(for:)` reads one capture by ID (nil while it has none).
+  `projectChanges(since:session:apply:)` verifies the account once, then hands
+  the changed entries and unpaired results to `apply` in bounded batches read
+  from disk, with no network per batch, drains changes made meanwhile and
+  returns the cursor to store only after `apply` succeeded for everything; an
+  invalid cursor replays everything in batches. `refresh(onPage:)` commits each
+  changed page's files, token and catalog, then calls `onPage` with the
+  affected capture IDs before it waits for the next page, so a kill between
+  pages needs no rebuild; `refresh()` is the same without a callback. Each
+  reader instance's first refresh also fetches the capture record of every
+  unpaired result once, repairing a capture the change feed did not deliver.
   `entries()` is `changes(since: nil).entries`, a full read. Both read their
   files on the concurrent pool, so a main-actor caller only awaits the delta;
   `original(for:)` downloads and SHA-256-verifies audio on demand;
@@ -379,12 +441,19 @@ Export snapshot: `<exportsRoot>/<sha256(account)>/<yyyyMMdd'T'HHmmss'Z'>-<nanose
 built in `.staging-*` and renamed once `manifest.json` (written last) exists; the
 latest two are kept. Files are hard links to the write-once replica.
 `manifest.json`: `formatVersion` (1), `account.hash`, `createdAt`, `complete`
-(true only when the catch-up reached the end, every original is present and no
-record was rejected), `freshness` (`lastCatchUpAt`, `catchUpReachedEnd`),
-`completeness` (counts, `missingAudioCaptureIDs`, `problems`) and `files`
+(true only when the catch-up reached the end, every original is present, no
+record was rejected and no result lacks its capture), `freshness`
+(`lastCatchUpAt`, `catchUpReachedEnd`), `completeness` (counts,
+`missingAudioCaptureIDs`, `problems`, `unpairedResultCaptureIDs`, nil in
+manifests written by earlier versions) and `files`
 (`path`, `byteCount`, `sha256`) for `captures/<id>/capture.json`,
-`captures/<id>/results/<id>.json` and `captures/<id>/original.caf`. Dates are
-seconds since 1970.
+`captures/<id>/results/<id>.json` and `captures/<id>/original.caf`; an unpaired
+result's folder has results only. Dates are seconds since 1970. An export
+written by an older reader omits unpaired results; its `complete` flag cannot
+certify an archive that received results before captures.
+`reseedPublication(session:)` uploads each retained original before its capture
+record, then its results, and restores unpaired results, listing them in
+`unpairedResultCaptureIDs`.
 
 CloudKit schema (additive): record types `DictationProfile`, `DictationCapture`,
 `DictationResultVersion` (fields `payload` ENCRYPTED BYTES, `contentHash`
@@ -977,7 +1046,8 @@ reply is valid; missing labels for nonempty combined text remain an error.
 `status().pendingCaptureCount` counts current-account captures that are sealed
 and not fully acknowledged. An active or empty recording is never pending.
 `publishPending()` first recovers interrupted captures, even without a verified
-account, then publishes newest first: chunks, capture, results. Completed writes
+account, then sends pending `.selected` results, then publishes newest first:
+chunks, capture, results. Completed writes
 keep their receipts across cancellation. A pass-wide account or CloudKit
 availability failure throws and prevents reclamation; an individual capture
 failure appears as `DictationCaptureFailure.error: DictationLibraryError` while

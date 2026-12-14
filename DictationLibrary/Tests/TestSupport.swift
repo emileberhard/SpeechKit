@@ -11,6 +11,7 @@ actor FakeCloud: LibraryCloud {
     private var log: [String] = []
     private var chunks: [String: Data] = [:]
     private(set) var createCount = 0
+    private(set) var createAttempts: [String] = []
     private(set) var chunkFetches = 0
     private(set) var assetBytesDelivered = 0
     private(set) var requestedKeys: [[String]] = []
@@ -85,6 +86,7 @@ actor FakeCloud: LibraryCloud {
             await withCheckedContinuation { heldCreate = $0; createHeldStarted?.resume(); createHeldStarted = nil }
         }
         createCount += 1
+        createAttempts.append(record.recordID.recordName)
         if let createFailure { throw createFailure }
         let name = record.recordID.recordName
         if let existing = records[name] {
@@ -110,6 +112,7 @@ actor FakeCloud: LibraryCloud {
     }
     func failMissingCheck(_ value: Bool) { missingCheckFails = value }
     func removeRecord(named name: String) { records[name] = nil }
+    func hideFromChanges(_ name: String) { log.removeAll { $0 == name } }
 
     func changes(since token: Data?, desiredKeys: [String]) async throws -> LibraryCloudPage {
         requestedKeys.append(desiredKeys)
@@ -207,6 +210,37 @@ enum TestSupport {
 
     static func result(for capture: DictationCapture, text: String = "hello", kind: DictationResultKind = .providerOutput, id: UUID = UUID()) -> DictationResultVersion {
         DictationResultVersion(id: id, captureID: capture.id, createdAt: Date(timeIntervalSince1970: 1_800_000_000), kind: kind, text: text, model: "model-a", contextWasUsed: false, parentResultID: nil, plan: capture.plan)
+    }
+
+    static func result(for writer: DictationCaptureWriter, text: String, delivery: DictationResultDelivery?, kind: DictationResultKind = .providerOutput, parent: UUID? = nil) -> DictationResultVersion {
+        DictationResultVersion(id: UUID(), captureID: writer.id, createdAt: .now, kind: kind, text: text, model: "model-a", contextWasUsed: false, parentResultID: parent, plan: writer.plan, delivery: delivery)
+    }
+
+    static func recording(_ store: DictationLibraryStore, seconds: Double = 3) async throws -> DictationCaptureWriter {
+        let writer = try await store.beginCapture(plan: store.makePlan(context: .chat, capabilities: capabilities()))
+        let audio = buffer(seconds: seconds)
+        try writer.configure(format: audio.format)
+        writer.append(audio)
+        return writer
+    }
+
+    struct TimedOut: Error {}
+
+    static func bounded<T: Sendable>(_ seconds: Double = 10, _ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await operation() }
+            group.addTask { try await Task.sleep(for: .seconds(seconds)); throw TimedOut() }
+            defer { group.cancelAll() }
+            return try await group.next()!
+        }
+    }
+
+    static func eventually(_ condition: () async throws -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while try await !condition() {
+            guard ContinuousClock.now < deadline else { throw CancellationError() }
+            try await Task.sleep(for: .milliseconds(5))
+        }
     }
 }
 

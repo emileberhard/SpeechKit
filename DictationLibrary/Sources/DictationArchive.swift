@@ -167,6 +167,7 @@ public actor DictationArchive {
         var newCaptures = 0
         var newResults = 0
         var deletions = 0
+        var mutated = false
         do {
             if !recoveredPartitions.contains(partition.lastPathComponent) {
                 let recovered = try await recoverProblems(&state, in: partition, account: account)
@@ -187,6 +188,7 @@ public actor DictationArchive {
                 var affected: Set<UUID> = []
                 deletions += page.deletedCount
                 if !page.records.isEmpty {
+                    mutated = true
                     try beginMutation(partition)
                     defer { endMutation(partition) }
                     for record in page.records {
@@ -217,6 +219,8 @@ public actor DictationArchive {
         }
         state.lastCatchUpAt = .now
         state.reachedEnd = true
+        if mutated { try beginMutation(partition) }
+        defer { if mutated { endMutation(partition) } }
         try writeState(state, in: partition)
         return DictationCatchUpReport(newCaptureCount: newCaptures, newResultCount: newResults, cloudDeletionCount: deletions, problems: state.problems)
     }

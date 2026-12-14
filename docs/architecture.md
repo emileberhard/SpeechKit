@@ -215,6 +215,70 @@ empty-delta refresh, `publishPendingResults` and `changes(since:)` together took
 a median of 1.7 ms over 20 runs (0.8 ms in an earlier run). Each such cycle
 still makes the zone-change request and the identity checks against CloudKit.
 
+## Instant dictations
+
+Decision, 2026-12-14. A transcript already in iCloud took 73 seconds to appear
+in a reader: it waited for the capture's audio before its result could be
+sent, and the reader reread its whole replica at launch. Three changes give the
+newest text a direct route while keeping every existing owner and record type.
+
+Early results. `DictationResultDelivery` marks which version the user received.
+A `.selected`, nonempty, non-failure result is sent as soon as `addResult`
+stores it, through the same store, receipts and typed failures, while another
+capture's upload may be suspended; the pass sends such results first. It is
+eligible only for a capture stamped for the confirmed session that already has
+recoverable audio, so a reader never receives text for a capture that can
+vanish. Capture visibility still implies complete audio, unmarked results keep
+the capture-first order and the reclamation predicate is unchanged. Receipts
+became read-merge-write on the actor with an in-flight set, because a pass that
+wrote the receipts it loaded before a suspension would erase a concurrent
+early receipt; a reseed bumps a receipt generation instead of a pass-local
+flag. The alternative of a second "latest" record or another sync engine would
+add a mutable cloud record and a second owner of retries.
+
+Result-only archive entries. Readers already stored a result before its
+capture but could not list it. The catalog (format 2, so every reader rebuilds
+once on upgrade) indexes result-only folders, `changes(since:)` and
+`projectChanges` return their results as `unpairedResults`, and a capture's
+arrival bumps its entry. Export, reseed and replication account for them, and
+export never reports `complete` while one exists. Each reader instance fetches
+missing captures for unpaired results once, the same way it retries skipped
+records. `refresh(onPage:)` closes the mutation scope per page, after files and
+the token are durable, and writes the catalog only when it changed, so a kill
+while waiting for the next page leaves a valid catalog. `projectChanges` reads
+keyed batches from disk without network and drains concurrent changes before
+returning its cursor; the caller stores that cursor after its own commit.
+
+Recent sharing. On iOS a producer and a reader of the same developer share an
+App Group the hosts name. The library owns its format: per environment and
+hashed account, one atomically replaced manifest of compact items (capture,
+selected result, audio descriptor; no plan, dictionary or identifiers) and
+immutable audio copies. Only the publisher writes, serialized in its store;
+either app cleans up. Mutations that can race with cleanup run under a short
+`flock` on a lock file in the group: reserve and evict, then copy and hash
+outside the lock, then revalidate the cleanup generation, reservation, consent
+and confirmation and install with the manifest written last. No lock is held
+across a suspension, because iOS terminates a suspended app that holds a lock
+in a shared container. Readers open snapshots without locking, verify the open
+file's size and hash, and recheck the account and consent before returning.
+Content-free `notify(3)` posts prompt active readers; nothing depends on
+delivery. Consent is the existing `archiveEnabled`; an explicit off is a
+durable marker in the group that only an explicit on, or a fetched off followed
+by a later fetched on, clears, so neither app's stale cached profile can
+re-enable sharing. Re-enabling never republishes earlier captures. Losing the
+group loses nothing: the producer's private store and CloudKit remain
+authoritative, and the group expires after seven days.
+
+Limits are 32 captures, 1 MiB of manifest and 64 MiB of logical bytes for the
+whole group including reservations and staging. Eviction drops the oldest audio
+before the oldest text, records it so reconciliation does not churn, and skips
+an original larger than half the budget. Files use
+`completeUntilFirstUserAuthentication`, matching the journal, so delivery
+works after first unlock with the device locked; both group members can read
+the copy then. Assumptions that would change this: a Mac group or a second
+writer would need writer arbitration, and a group shared by more than two apps
+would need per-member consent.
+
 ## Speaker recognition
 
 `SpeakerRecognition` is an optional product depending on `SpeechKit` only for
@@ -249,8 +313,9 @@ never joined, so uncooperative network work cannot hold up plain-text delivery.
 A producer must publish a completed recording promptly without advertising an
 incomplete original. One pending predicate selects only sealed, unpublished
 captures in the current account. A pass owns interrupted-capture recovery before
-account verification, then publishes newest first, one immutable record per
-request: audio chunks, capture metadata, results. This preserves installed
+account verification, then sends pending selected results (see Instant
+dictations), then publishes newest first, one immutable record per request:
+audio chunks, capture metadata, results. This preserves installed
 readers' capture-before-result ordering while making capture visibility imply
 complete audio. The schema and atomic create policy stay unchanged.
 

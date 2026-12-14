@@ -80,9 +80,15 @@ credentials, personal configuration, raw provider output or recordings.
   capture and chunk records.
 - Pending captures are sealed, unpublished and owned by, or awaiting, the
   current account; status and publication share that predicate. Each pass recovers interrupted
-  captures before verifying its account, then publishes newest first, chunks
-  before capture metadata before results, one record per request. After a
-  successful send, persist its receipt even if cancelled, fenced by the account.
+  captures before verifying its account, sends pending selected results, then
+  publishes newest first, chunks before capture metadata before results, one
+  record per request. Only a `.selected`, nonempty, non-failure result of a
+  capture stamped for the confirmed session with recoverable audio may precede
+  its capture, sent when saved; never send an unfiltered parent, an unmarked
+  result or text without recoverable audio early. After a successful send,
+  persist its receipt even if cancelled, fenced by the account and the receipt
+  generation, by merging it into the durable set on the actor; never write a
+  receipt set loaded before a suspension, and never send a record in flight.
   Pass-wide CloudKit/account failures stop publication and reclamation; other
   errors remain typed capture failures. The store owns retries between passes
   (2 s to 5 min backoff, Retry-After first), including re-fetching a profile
@@ -107,7 +113,22 @@ credentials, personal configuration, raw provider output or recordings.
   generation in `state.json` detects writes by older versions. Never make the
   catalog authoritative over disk or skip the scope for a new write path.
   Records skipped as `problems` are re-fetched once per reader instance and
-  partition; never drop a problem without that fetch.
+  partition; never drop a problem without that fetch. Result-only folders are
+  catalogued and delivered as unpaired results; export, reseed and replication
+  account for them and an export is never complete while one exists. Close
+  the mutation scope per fetched page before the next network wait.
+- Recent sharing is iOS-only, opt-in per store, and never authoritative: the
+  private store and CloudKit stay the source of truth and losing the group
+  loses nothing. Only the publisher writes items; either role cleans up. Every
+  group mutation that can race with cleanup runs under the group lock with no
+  suspension, copying and hashing outside it and revalidating generation,
+  reservation, consent and confirmation before install, manifest last. Reads
+  and copies require the confirmed session, an unchanged confirmation
+  generation and consent (`archiveEnabled`, the capture's frozen plan, no
+  explicit off). A stale cached profile never clears an explicit off, and
+  re-enabling never republishes earlier captures. No plan, dictionary or
+  identifier enters the group; keep its limits, seven-day expiry and
+  departure purge.
 - Local-only fields stay optional and out of published payloads, and persisted
   formats stay readable by the released versions consumers still ship; add a
   decoding test with a released-format decoder for each new field.

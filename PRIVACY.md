@@ -15,6 +15,13 @@ cleanup policy permits removal. Optional DictationLibrary stores account-scoped
 captures, originals, result versions and preferences in the caller's private
 CloudKit database, with the app's entitlements. It never selects a developer's
 container automatically. Archive replicas and exports remain app-owned files.
+When an iOS app opts into recent sharing, the library also copies each recent
+selected transcript and its sealed original into an App Group the host names,
+so another app of the same developer on that device can show it at once. The
+copy holds no plan, dictionary or account identifier, is partitioned by a hash
+of the account and environment, excluded from backup, readable after first
+unlock while the device is locked, expires seven days after capture, and is
+purged when sharing is switched off or the account departs.
 
 Optional SpeakerRecognition keeps its voice profile in the caller's isolated
 local directory, excluded from backup. It retains voice embeddings from up to

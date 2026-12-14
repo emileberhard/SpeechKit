@@ -1,7 +1,7 @@
-import CoreFoundation
 import CryptoKit
 import Foundation
 import SpeechKit
+import notify
 
 public enum DictationRecentSharing: Equatable, Sendable {
     case publisher(groupIdentifier: String, environment: String)
@@ -133,7 +133,7 @@ struct RecentGroup: Sendable {
     }
 
     func notify() {
-        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(notificationName as CFString), nil, nil, true)
+        notify_post(notificationName)
     }
 
     func withLock<T>(_ body: () throws -> T) throws -> T {
@@ -257,12 +257,13 @@ struct RecentGroup: Sendable {
         }
     }
 
-    func enable(account: String) throws {
+    func enable(account: String, now: Date) throws {
         try withLock {
             let partition = partition(account)
             var state = try Self.state(in: partition)
             guard state.off != nil else { return }
             state.off = nil
+            state.retiredBefore = max(state.retiredBefore ?? now, now)
             try write(state, in: partition)
         }
     }
@@ -273,7 +274,19 @@ struct RecentGroup: Sendable {
             var state = try Self.state(in: partition)
             guard state.off != nil, state.off?.confirmedOffAt == nil else { return }
             state.off?.confirmedOffAt = now
+            state.retiredBefore = max(state.retiredBefore ?? now, now)
             try write(state, in: partition)
+        }
+    }
+
+    func clearConfirmedOff(account: String, fetchedAt: Date) throws -> Bool {
+        try withLock {
+            let partition = partition(account)
+            var state = try Self.state(in: partition)
+            guard let confirmed = state.off?.confirmedOffAt, fetchedAt > confirmed else { return false }
+            state.off = nil
+            try write(state, in: partition)
+            return true
         }
     }
 
@@ -350,9 +363,9 @@ struct RecentGroup: Sendable {
         try withLock {
             let partition = partition(account)
             var state = try Self.state(in: partition)
-            let live = state.off == nil && state.generation == reservation.generation && state.reservations.contains(reservation.value)
+            let live = state.off == nil && state.generation == reservation.generation && state.reservations.contains { $0.id == reservation.value.id }
             var manifest = try Self.manifest(in: partition)
-            state.reservations.removeAll { $0 == reservation.value }
+            state.reservations.removeAll { $0.id == reservation.value.id }
             guard live, let index = manifest.items.firstIndex(where: { $0.captureID == reservation.value.captureID }) else {
                 try RecordingFileSystem.remove(staged)
                 if FileManager.default.fileExists(atPath: partition.path) { try write(state, in: partition) }
@@ -376,8 +389,8 @@ struct RecentGroup: Sendable {
         try withLock {
             let partition = partition(account)
             var state = try Self.state(in: partition)
-            guard state.reservations.contains(reservation.value) else { return }
-            state.reservations.removeAll { $0 == reservation.value }
+            guard state.reservations.contains(where: { $0.id == reservation.value.id }) else { return }
+            state.reservations.removeAll { $0.id == reservation.value.id }
             try write(state, in: partition)
         }
     }
@@ -442,17 +455,15 @@ struct RecentGroup: Sendable {
 }
 
 final class RecentSignal: Sendable {
-    private let handler: @Sendable () -> Void
+    private let token: Int32
 
-    init(name: String, handler: @escaping @Sendable () -> Void) {
-        self.handler = handler
-        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque(), { _, observer, _, _, _ in
-            guard let observer else { return }
-            Unmanaged<RecentSignal>.fromOpaque(observer).takeUnretainedValue().handler()
-        }, name as CFString, nil, .deliverImmediately)
+    init?(name: String, handler: @escaping @Sendable () -> Void) {
+        var token: Int32 = 0
+        guard notify_register_dispatch(name, &token, DispatchQueue.global(qos: .userInitiated), { _ in handler() }) == NOTIFY_STATUS_OK else { return nil }
+        self.token = token
     }
 
     deinit {
-        CFNotificationCenterRemoveEveryObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque())
+        notify_cancel(token)
     }
 }
