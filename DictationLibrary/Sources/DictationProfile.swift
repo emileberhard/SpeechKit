@@ -123,6 +123,7 @@ public enum DictationLibraryError: Error, Equatable, Sendable, LocalizedError {
     case cloudFailure(domain: String, code: Int)
     case storageFailure(domain: String, code: Int)
     case heldCapture(UUID)
+    case recentSharingUnavailable
 
     public var errorDescription: String? {
         switch self {
@@ -144,6 +145,7 @@ public enum DictationLibraryError: Error, Equatable, Sendable, LocalizedError {
         case .cloudOriginalMissing: "iCloud no longer has all of this uploaded recording. Its local original is kept."
         case .cloudDeletedRequiresDecision: "The iCloud library was deleted. The local archive is intact; choose whether to restore it to iCloud."
         case .heldCapture: "This dictation belongs to a different or unverified iCloud account and stays on this device."
+        case .recentSharingUnavailable: "Recent dictations cannot be shared between apps on this device. They still arrive through iCloud."
         }
     }
 }

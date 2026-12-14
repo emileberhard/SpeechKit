@@ -107,13 +107,15 @@ public final class DictationCaptureWriter: Sendable {
     private let folder: URL
     private let capacity: LibraryCapacity
     private let state: Mutex<State>
+    private let sealed: @Sendable (UUID) -> Void
 
-    init(capture: DictationCapture, folder: URL, capacity: LibraryCapacity) throws {
+    init(capture: DictationCapture, folder: URL, capacity: LibraryCapacity, sealed: @escaping @Sendable (UUID) -> Void) throws {
         id = capture.id
         plan = capture.plan
         originalURL = folder.appending(path: "original.caf")
         self.folder = folder
         self.capacity = capacity
+        self.sealed = sealed
         state = Mutex(State(capture: capture))
         try capacity.write(capture, to: folder.appending(path: "capture.json"))
     }
@@ -188,6 +190,7 @@ public final class DictationCaptureWriter: Sendable {
             try capacity.write(capture, to: folder.appending(path: "capture.json"))
             try RecordingFileSystem.remove(folder.appending(path: "journal"))
             capacity.release(count + metadataBytes)
+            sealed(id)
         } catch {
             capture.interrupted = true
             try capacity.write(capture, to: folder.appending(path: "capture.json"))

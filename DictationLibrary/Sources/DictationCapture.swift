@@ -36,6 +36,10 @@ public enum DictationResultKind: String, Codable, Sendable {
     case providerOutput, cleanup, contextualOutput, answer, failure
 }
 
+public enum DictationResultDelivery: String, Codable, Sendable {
+    case selected, unfiltered, retranscription
+}
+
 public struct DictationResultVersion: Codable, Equatable, Sendable, Identifiable {
     public let id: UUID
     public let captureID: UUID
@@ -46,8 +50,9 @@ public struct DictationResultVersion: Codable, Equatable, Sendable, Identifiable
     public let contextWasUsed: Bool
     public let parentResultID: UUID?
     public let plan: DictationPlan
+    public let delivery: DictationResultDelivery?
 
-    public init(id: UUID, captureID: UUID, createdAt: Date, kind: DictationResultKind, text: String, model: String, contextWasUsed: Bool, parentResultID: UUID?, plan: DictationPlan) {
+    public init(id: UUID, captureID: UUID, createdAt: Date, kind: DictationResultKind, text: String, model: String, contextWasUsed: Bool, parentResultID: UUID?, plan: DictationPlan, delivery: DictationResultDelivery? = nil) {
         self.id = id
         self.captureID = captureID
         self.createdAt = createdAt
@@ -57,6 +62,11 @@ public struct DictationResultVersion: Codable, Equatable, Sendable, Identifiable
         self.contextWasUsed = contextWasUsed
         self.parentResultID = parentResultID
         self.plan = plan
+        self.delivery = delivery
+    }
+
+    var sharesEarly: Bool {
+        delivery == .selected && kind != .failure && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }
 

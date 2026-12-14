@@ -22,6 +22,7 @@ public struct DictationRestorationReport: Equatable, Sendable {
     public let resultCount: Int
     public let originalCount: Int
     public let missingOriginalCaptureIDs: [UUID]
+    public let unpairedResultCaptureIDs: [UUID]
 }
 
 public struct DictationExportManifest: Codable, Equatable, Sendable {
@@ -36,6 +37,7 @@ public struct DictationExportManifest: Codable, Equatable, Sendable {
         public let audioPresentCount: Int
         public let missingAudioCaptureIDs: [UUID]
         public let problems: [String]
+        public let unpairedResultCaptureIDs: [UUID]?
     }
     public struct File: Codable, Equatable, Sendable {
         public let path: String
@@ -64,6 +66,7 @@ public struct DictationCatalogCursor: Codable, Equatable, Sendable {
 
 public struct DictationCatalogChanges: Equatable, Sendable {
     public let entries: [DictationArchiveEntry]
+    public let unpairedResults: [DictationResultVersion]
     public let isComplete: Bool
     public let cursor: DictationCatalogCursor
 }
@@ -74,9 +77,10 @@ struct ArchiveCatalog: Codable, Equatable, Sendable {
         var results: Set<UUID>
         var outbox: Set<UUID>
         var hasOriginal: Bool
+        var hasCapture: Bool
     }
 
-    static let formatVersion = 1
+    static let formatVersion = 2
     static let file = "catalog.plist"
     static let dirtyMarker = "catalog.dirty"
 
@@ -91,16 +95,21 @@ struct ArchiveCatalog: Codable, Equatable, Sendable {
         let before = entry
         change(&entry)
         guard entry != before else { return }
-        if entry.results.union(entry.outbox) != before.results.union(before.outbox) || entry.hasOriginal != before.hasOriginal {
+        if entry.results.union(entry.outbox) != before.results.union(before.outbox) || entry.hasOriginal != before.hasOriginal || entry.hasCapture != before.hasCapture {
             revision += 1
             entry.revision = revision
         }
         captures[id] = entry
     }
 
-    mutating func insert(_ id: UUID, results: Set<UUID>, outbox: Set<UUID>, hasOriginal: Bool) {
+    mutating func insert(_ id: UUID, results: Set<UUID>, outbox: Set<UUID>, hasOriginal: Bool, hasCapture: Bool) {
         revision += 1
-        captures[id] = Entry(revision: revision, results: results, outbox: outbox, hasOriginal: hasOriginal)
+        captures[id] = Entry(revision: revision, results: results, outbox: outbox, hasOriginal: hasOriginal, hasCapture: hasCapture)
+    }
+
+    func changed(since revision: Int64) -> [(id: UUID, entry: Entry)] {
+        captures.filter { $0.value.revision > revision }.map { ($0.key, $0.value) }
+            .sorted { ($0.entry.revision, $0.id.uuidString) < ($1.entry.revision, $1.id.uuidString) }
     }
 }
 
@@ -121,12 +130,14 @@ public actor DictationArchive {
     static let retainedExportCount = 2
     private static let stagingOriginal = "original.caf.partial"
     static let manifestFormatVersion = 1
+    static let projectionBatchSize = 200
     private let files: LibraryFiles
     private let capacity: LibraryCapacity
     private let cloud: any LibraryCloud
     private let chunkBytes: Int
     private var downloads: [String: Task<URL, any Error>] = [:]
     private var catalogs: [String: ArchiveCatalog] = [:]
+    private var persistedCatalogs: [String: ArchiveCatalog] = [:]
     private var catalogLoad: Task<LoadedCatalogs, any Error>?
     private var mutations: [String: Int] = [:]
     private var recoveredPartitions: Set<String> = []
@@ -145,6 +156,10 @@ public actor DictationArchive {
     }
 
     @discardableResult public func refresh() async throws -> DictationCatchUpReport {
+        try await refresh(onPage: { _ in })
+    }
+
+    @discardableResult public func refresh(onPage: @Sendable (Set<UUID>) async throws -> Void) async throws -> DictationCatchUpReport {
         let account = try await verifiedAccount()
         let partition = files.partition(account)
         _ = try await loadedCatalog(partition)
@@ -152,14 +167,13 @@ public actor DictationArchive {
         var newCaptures = 0
         var newResults = 0
         var deletions = 0
-        var mutating = false
-        defer { if mutating { endMutation(partition) } }
         do {
             if !recoveredPartitions.contains(partition.lastPathComponent) {
                 let recovered = try await recoverProblems(&state, in: partition, account: account)
                 newCaptures += recovered.captures
                 newResults += recovered.results
                 recoveredPartitions.insert(partition.lastPathComponent)
+                if !recovered.affected.isEmpty { try await onPage(recovered.affected) }
             }
             while true {
                 let page: LibraryCloudPage
@@ -170,23 +184,28 @@ public actor DictationArchive {
                     break
                 }
                 guard try await cloud.accountIdentifier() == account else { throw DictationLibraryError.accountChanged }
-                if !page.records.isEmpty, !mutating {
-                    try beginMutation(partition)
-                    mutating = true
-                }
-                for record in page.records {
-                    switch try applyIsolated(record, in: partition, problems: &state.problems) {
-                    case .newCapture?: newCaptures += 1
-                    case .newResult?: newResults += 1
-                    case .ignored?, .unchanged?, nil: break
-                    }
-                }
+                var affected: Set<UUID> = []
                 deletions += page.deletedCount
-                if page.token != state.token || !page.records.isEmpty {
+                if !page.records.isEmpty {
+                    try beginMutation(partition)
+                    defer { endMutation(partition) }
+                    for record in page.records {
+                        guard let applied = try applyIsolated(record, in: partition, problems: &state.problems) else { continue }
+                        switch applied.kind {
+                        case .newCapture: newCaptures += 1; affected.insert(applied.captureID)
+                        case .newResult: newResults += 1; affected.insert(applied.captureID)
+                        case .ignored, .unchanged: break
+                        }
+                    }
+                    state.token = page.token
+                    state.reachedEnd = false
+                    try writeState(state, in: partition)
+                } else if page.token != state.token {
                     state.token = page.token
                     state.reachedEnd = false
                     try writeState(state, in: partition)
                 }
+                if !affected.isEmpty { try await onPage(affected) }
                 if !page.moreComing { break }
             }
         } catch {
@@ -205,26 +224,62 @@ public actor DictationArchive {
     public func changes(since cursor: DictationCatalogCursor?) async throws -> DictationCatalogChanges {
         let partition = files.partition(try await verifiedAccount())
         let catalog = try await loadedCatalog(partition)
-        let complete = cursor == nil || cursor?.generation != catalog.generation || (cursor?.revision ?? 0) > catalog.revision
-        let since = complete ? Int64.min : cursor?.revision ?? Int64.min
-        let ids = catalog.captures.compactMap { $0.value.revision > since ? $0.key : nil }
+        let complete = !Self.continues(cursor, in: catalog)
+        let changed = catalog.changed(since: complete ? Int64.min : cursor?.revision ?? Int64.min)
         let next = DictationCatalogCursor(generation: catalog.generation, revision: catalog.revision)
-        return DictationCatalogChanges(entries: try await Self.readEntries(ids, in: partition), isComplete: complete, cursor: next)
+        let read = try await Self.readBatch(changed, in: partition)
+        return DictationCatalogChanges(entries: read.entries, unpairedResults: read.unpaired, isComplete: complete, cursor: next)
+    }
+
+    public func projectChanges(since cursor: DictationCatalogCursor?, session: DictationAccountSession,
+                               apply: @Sendable ([DictationArchiveEntry], [DictationResultVersion]) async throws -> Void) async throws -> DictationCatalogCursor {
+        guard try await verifiedAccount() == session.accountIdentifier else { throw DictationLibraryError.accountChanged }
+        let partition = files.partition(session.accountIdentifier)
+        let key = partition.lastPathComponent
+        var catalog = try await loadedCatalog(partition)
+        let generation = catalog.generation
+        var since = Self.continues(cursor, in: catalog) ? cursor?.revision ?? Int64.min : Int64.min
+        while true {
+            guard let current = catalogs[key], current.generation == generation else { throw DictationLibraryError.accountChanged }
+            catalog = current
+            let changed = catalog.changed(since: since)
+            guard !changed.isEmpty else { return DictationCatalogCursor(generation: generation, revision: catalog.revision) }
+            for start in stride(from: 0, to: changed.count, by: Self.projectionBatchSize) {
+                let read = try await Self.readBatch(Array(changed[start..<min(start + Self.projectionBatchSize, changed.count)]), in: partition)
+                try await apply(read.entries, read.unpaired)
+            }
+            since = catalog.revision
+        }
+    }
+
+    public func entry(for id: UUID) async throws -> DictationArchiveEntry? {
+        let partition = files.partition(try await verifiedAccount())
+        guard let entry = try await loadedCatalog(partition).captures[id], entry.hasCapture else { return nil }
+        return try await Self.readBatch([(id, entry)], in: partition).entries.first
     }
 
     public func entries() async throws -> [DictationArchiveEntry] {
         try await changes(since: nil).entries
     }
 
-    @concurrent private static func readEntries(_ ids: [UUID], in partition: URL) async throws -> [DictationArchiveEntry] {
-        try ids.map { id in
+    private static func continues(_ cursor: DictationCatalogCursor?, in catalog: ArchiveCatalog) -> Bool {
+        guard let cursor else { return false }
+        return cursor.generation == catalog.generation && cursor.revision <= catalog.revision
+    }
+
+    @concurrent private static func readBatch(_ changed: [(id: UUID, entry: ArchiveCatalog.Entry)], in partition: URL) async throws -> (entries: [DictationArchiveEntry], unpaired: [DictationResultVersion]) {
+        var entries: [DictationArchiveEntry] = []
+        var unpaired: [DictationResultVersion] = []
+        for (id, entry) in changed {
             let folder = partition.appending(path: "captures/\(id.uuidString)", directoryHint: .isDirectory)
-            let capture = try LibraryFiles.read(DictationCapture.self, at: folder.appending(path: "capture.json"))
             let results = try (LibraryFiles.results(inDirectory: folder.appending(path: "results")) + LibraryFiles.results(inDirectory: folder.appending(path: "outbox")))
                 .sorted { ($0.createdAt, $0.id.uuidString) < ($1.createdAt, $1.id.uuidString) }
+            guard entry.hasCapture else { unpaired += results; continue }
+            let capture = try LibraryFiles.read(DictationCapture.self, at: folder.appending(path: "capture.json"))
             let original = folder.appending(path: "original.caf")
-            return DictationArchiveEntry(capture: capture, results: results, originalURL: FileManager.default.fileExists(atPath: original.path) ? original : nil, published: true)
-        }.sorted { $0.capture.startedAt > $1.capture.startedAt }
+            entries.append(DictationArchiveEntry(capture: capture, results: results, originalURL: FileManager.default.fileExists(atPath: original.path) ? original : nil, published: true))
+        }
+        return (entries.sorted { $0.capture.startedAt > $1.capture.startedAt }, unpaired)
     }
 
     public func addResult(_ result: DictationResultVersion, session: DictationAccountSession) async throws {
@@ -303,39 +358,56 @@ public actor DictationArchive {
         var missing: [UUID] = []
         for capture in try captures(in: partition) {
             let folder = captureFolder(capture.id, in: partition)
+            let original = folder.appending(path: "original.caf")
+            if FileManager.default.fileExists(atPath: original.path) {
+                try await restoreOriginal(capture, from: original, in: folder, account: account)
+                originalCount += 1
+            } else {
+                missing.append(capture.id)
+            }
             let payload = try Data(contentsOf: folder.appending(path: "capture.json"))
             try await restoreRecord(DictationLibrarySchema.record(type: DictationLibrarySchema.captureRecordType, name: DictationLibrarySchema.captureName(capture.id), payload: payload, hash: LibraryFiles.hash(payload)), account: account)
             captureCount += 1
-            for result in try results(in: folder) {
-                let pending = folder.appending(path: "outbox/\(result.id.uuidString).json")
-                let confirmed = folder.appending(path: "results/\(result.id.uuidString).json")
-                let data = try Data(contentsOf: FileManager.default.fileExists(atPath: pending.path) ? pending : confirmed)
-                try await restoreRecord(DictationLibrarySchema.record(type: DictationLibrarySchema.resultRecordType, name: DictationLibrarySchema.resultName(result.id), payload: data, hash: LibraryFiles.hash(data)), account: account)
-                resultCount += 1
-            }
-            let original = folder.appending(path: "original.caf")
-            guard FileManager.default.fileExists(atPath: original.path) else { missing.append(capture.id); continue }
-            guard try LibraryFiles.hashFile(original) == capture.originalSHA256 else { throw DictationLibraryError.contentConflict(capture.id.uuidString) }
-            let input = try FileHandle(forReadingFrom: original)
-            defer { try? input.close() }
-            var index = 0
-            while let bytes = try input.read(upToCount: chunkBytes), !bytes.isEmpty {
-                let staging = folder.appending(path: "restore-\(UUID().uuidString).part")
-                try write(bytes, to: staging)
-                do {
-                    let record = DictationLibrarySchema.record(type: DictationLibrarySchema.chunkRecordType, name: DictationLibrarySchema.chunkName(capture.id, index: index), payload: Data(), hash: LibraryFiles.hash(bytes))
-                    record[DictationLibrarySchema.originalAssetKey] = CKAsset(fileURL: staging)
-                    try await restoreRecord(record, account: account)
-                    try remove(staging)
-                } catch {
-                    try? remove(staging)
-                    throw error
-                }
-                index += 1
-            }
-            originalCount += 1
+            resultCount += try await restoreResults(in: folder, account: account)
         }
-        return DictationRestorationReport(captureCount: captureCount, resultCount: resultCount, originalCount: originalCount, missingOriginalCaptureIDs: missing)
+        let unpaired = try unpairedCaptureIDs(in: partition)
+        for id in unpaired {
+            resultCount += try await restoreResults(in: captureFolder(id, in: partition), account: account)
+        }
+        return DictationRestorationReport(captureCount: captureCount, resultCount: resultCount, originalCount: originalCount, missingOriginalCaptureIDs: missing, unpairedResultCaptureIDs: unpaired)
+    }
+
+    private func restoreResults(in folder: URL, account: String) async throws -> Int {
+        var count = 0
+        for result in try results(in: folder) {
+            let pending = folder.appending(path: "outbox/\(result.id.uuidString).json")
+            let confirmed = folder.appending(path: "results/\(result.id.uuidString).json")
+            let data = try Data(contentsOf: FileManager.default.fileExists(atPath: pending.path) ? pending : confirmed)
+            try await restoreRecord(DictationLibrarySchema.record(type: DictationLibrarySchema.resultRecordType, name: DictationLibrarySchema.resultName(result.id), payload: data, hash: LibraryFiles.hash(data)), account: account)
+            count += 1
+        }
+        return count
+    }
+
+    private func restoreOriginal(_ capture: DictationCapture, from original: URL, in folder: URL, account: String) async throws {
+        guard try LibraryFiles.hashFile(original) == capture.originalSHA256 else { throw DictationLibraryError.contentConflict(capture.id.uuidString) }
+        let input = try FileHandle(forReadingFrom: original)
+        defer { try? input.close() }
+        var index = 0
+        while let bytes = try input.read(upToCount: chunkBytes), !bytes.isEmpty {
+            let staging = folder.appending(path: "restore-\(UUID().uuidString).part")
+            try write(bytes, to: staging)
+            do {
+                let record = DictationLibrarySchema.record(type: DictationLibrarySchema.chunkRecordType, name: DictationLibrarySchema.chunkName(capture.id, index: index), payload: Data(), hash: LibraryFiles.hash(bytes))
+                record[DictationLibrarySchema.originalAssetKey] = CKAsset(fileURL: staging)
+                try await restoreRecord(record, account: account)
+                try remove(staging)
+            } catch {
+                try? remove(staging)
+                throw error
+            }
+            index += 1
+        }
     }
 
     private func restoreRecord(_ record: CKRecord, account: String) async throws {
@@ -414,10 +486,10 @@ public actor DictationArchive {
         let partition = files.partition(try await verifiedAccount())
         let catalog = try await loadedCatalog(partition)
         var fetched = 0
-        let present = catalog.captures.values.count { $0.hasOriginal }
+        let present = catalog.captures.values.count { $0.hasCapture && $0.hasOriginal }
         var failures: [UUID: String] = [:]
         var exceeded = false
-        let missing = catalog.captures.filter { !$0.value.hasOriginal }.map(\.key)
+        let missing = catalog.captures.filter { $0.value.hasCapture && !$0.value.hasOriginal }.map(\.key)
         guard !missing.isEmpty else { return DictationReplicationReport(fetchedCount: 0, presentCount: present, failures: [:], capacityExceeded: false) }
         try beginMutation(partition)
         defer { endMutation(partition) }
@@ -491,14 +563,26 @@ public actor DictationArchive {
                 missing.append(capture.id)
             }
         }
-        let complete = state.reachedEnd && state.problems.isEmpty && missing.isEmpty
+        let unpaired = try unpairedCaptureIDs(in: partition).sorted { $0.uuidString < $1.uuidString }
+        for id in unpaired {
+            let source = captureFolder(id, in: partition)
+            let target = staging.appending(path: "captures/\(id.uuidString)", directoryHint: .isDirectory)
+            try RecordingFileSystem.createProtectedDirectory(target.appending(path: "results"))
+            for directory in ["results", "outbox"] {
+                for result in try LibraryFiles.results(inDirectory: source.appending(path: directory)) {
+                    try link(source.appending(path: "\(directory)/\(result.id.uuidString).json"), into: target.appending(path: "results/\(result.id.uuidString).json"), root: staging, files: &entries)
+                    resultCount += 1
+                }
+            }
+        }
+        let complete = state.reachedEnd && state.problems.isEmpty && missing.isEmpty && unpaired.isEmpty
         return DictationExportManifest(
             formatVersion: Self.manifestFormatVersion,
             account: .init(hash: LibraryFiles.hash(Data(account.utf8))),
             createdAt: .now,
             complete: complete,
             freshness: .init(lastCatchUpAt: state.lastCatchUpAt, catchUpReachedEnd: state.reachedEnd),
-            completeness: .init(captureCount: captures.count, resultCount: resultCount, audioPresentCount: captures.count - missing.count, missingAudioCaptureIDs: missing, problems: state.problems),
+            completeness: .init(captureCount: captures.count, resultCount: resultCount, audioPresentCount: captures.count - missing.count, missingAudioCaptureIDs: missing, problems: state.problems, unpairedResultCaptureIDs: unpaired),
             files: entries.sorted { $0.path < $1.path }
         )
     }
@@ -522,30 +606,37 @@ public actor DictationArchive {
         return formatter.string(from: date) + String(format: "-%09lld", fraction)
     }
 
-    private enum Applied { case newCapture, newResult, unchanged, ignored }
+    private struct Applied {
+        enum Kind { case newCapture, newResult, unchanged, ignored }
+        let kind: Kind
+        let captureID: UUID
+    }
 
     private struct RecordProblem: Error {
         let kind: String
     }
 
-    private func recoverProblems(_ state: inout State, in partition: URL, account: String) async throws -> (captures: Int, results: Int) {
-        let names = Set(state.problems.compactMap { $0.split(separator: " ", maxSplits: 1).first.map(String.init) }).sorted()
-        guard !names.isEmpty else { return (0, 0) }
+    private func recoverProblems(_ state: inout State, in partition: URL, account: String) async throws -> (captures: Int, results: Int, affected: Set<UUID>) {
+        let problemNames = Set(state.problems.compactMap { $0.split(separator: " ", maxSplits: 1).first.map(String.init) })
+        let unpairedNames = Set(catalogs[partition.lastPathComponent]?.captures.filter { !$0.value.hasCapture }.map { DictationLibrarySchema.captureName($0.key) } ?? [])
+        let names = problemNames.union(unpairedNames).sorted()
+        guard !names.isEmpty else { return (0, 0, []) }
         let ids = names.map { CKRecord.ID(recordName: $0, zoneID: DictationLibrarySchema.zone) }
         let fetched = try await cloud.records(ids, desiredKeys: DictationLibrarySchema.metadataKeys)
         guard try await cloud.accountIdentifier() == account else { throw DictationLibraryError.accountChanged }
         try beginMutation(partition)
         defer { endMutation(partition) }
-        var recovered = (captures: 0, results: 0)
+        var recovered = (captures: 0, results: 0, affected: Set<UUID>())
         for id in ids {
             guard let record = fetched[id] else {
-                state.problems.removeAll { $0.hasPrefix("\(id.recordName) ") }
+                if problemNames.contains(id.recordName) { state.problems.removeAll { $0.hasPrefix("\(id.recordName) ") } }
                 continue
             }
-            switch try applyIsolated(record, in: partition, problems: &state.problems) {
-            case .newCapture?: recovered.captures += 1
-            case .newResult?: recovered.results += 1
-            case .ignored?, .unchanged?, nil: break
+            guard let applied = try applyIsolated(record, in: partition, problems: &state.problems) else { continue }
+            switch applied.kind {
+            case .newCapture: recovered.captures += 1; recovered.affected.insert(applied.captureID)
+            case .newResult: recovered.results += 1; recovered.affected.insert(applied.captureID)
+            case .ignored, .unchanged: break
             }
         }
         try writeState(state, in: partition)
@@ -584,7 +675,7 @@ public actor DictationArchive {
             resultID = result.value.id
             destination = captureFolder(captureID, in: partition).appending(path: "results/\(result.value.id.uuidString).json")
         default:
-            return .ignored
+            return Applied(kind: .ignored, captureID: UUID())
         }
         if resultID != nil {
             let pending = destination.deletingLastPathComponent().deletingLastPathComponent().appending(path: "outbox/\(destination.lastPathComponent)")
@@ -593,7 +684,7 @@ public actor DictationArchive {
                 try remove(pending)
             }
         }
-        let applied: Applied
+        let applied: Applied.Kind
         if FileManager.default.fileExists(atPath: destination.path) {
             guard try Data(contentsOf: destination) == payload else { throw RecordProblem(kind: "contentConflict") }
             applied = .unchanged
@@ -610,7 +701,7 @@ public actor DictationArchive {
                 $0.results.insert(resultID)
             }
         }
-        return applied
+        return Applied(kind: applied, captureID: captureID)
     }
 
     private func payloadOf<T: Decodable>(_ record: CKRecord, as type: T.Type) throws -> (value: T, data: Data) {
@@ -623,11 +714,18 @@ public actor DictationArchive {
 
     private func indexCapture(_ id: UUID, in partition: URL) {
         let key = partition.lastPathComponent
-        guard catalogs[key] != nil, catalogs[key]?.captures[id] == nil else { return }
+        guard catalogs[key] != nil else { return }
         let folder = captureFolder(id, in: partition)
-        guard FileManager.default.fileExists(atPath: folder.appending(path: "capture.json").path) else { return }
+        let hasCapture = FileManager.default.fileExists(atPath: folder.appending(path: "capture.json").path)
+        if catalogs[key]?.captures[id] != nil {
+            if hasCapture { catalogs[key]?.touch(id) { $0.hasCapture = true } }
+            return
+        }
         let ids = { (directory: String) in Set(((try? LibraryFiles.resultFiles(inDirectory: folder.appending(path: directory))) ?? []).compactMap { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) }) }
-        catalogs[key]?.insert(id, results: ids("results"), outbox: ids("outbox"), hasOriginal: FileManager.default.fileExists(atPath: folder.appending(path: "original.caf").path))
+        let results = ids("results")
+        let outbox = ids("outbox")
+        guard hasCapture || !results.isEmpty || !outbox.isEmpty else { return }
+        catalogs[key]?.insert(id, results: results, outbox: outbox, hasOriginal: FileManager.default.fileExists(atPath: folder.appending(path: "original.caf").path), hasCapture: hasCapture)
     }
 
     private func loadCatalogs() async throws {
@@ -641,6 +739,7 @@ public actor DictationArchive {
         }
         guard !capacity.isMeasured else { return }
         catalogs = loaded.catalogs
+        persistedCatalogs = loaded.catalogs
         capacity.measured(loaded.byteCount)
         catalogLoad = nil
     }
@@ -702,8 +801,8 @@ public actor DictationArchive {
             }
             found[id] = item
         }
-        for (id, item) in found where item.capture {
-            captures[id] = ArchiveCatalog.Entry(revision: 1, results: item.results, outbox: item.outbox, hasOriginal: item.original)
+        for (id, item) in found where item.capture || !item.results.isEmpty || !item.outbox.isEmpty {
+            captures[id] = ArchiveCatalog.Entry(revision: 1, results: item.results, outbox: item.outbox, hasOriginal: item.original, hasCapture: item.capture)
         }
         var state = FileManager.default.fileExists(atPath: stateURL.path) ? try LibraryFiles.read(State.self, at: stateURL) : State()
         let catalog = ArchiveCatalog(generation: UUID(), revision: 1, byteCount: 0, captures: captures)
@@ -737,7 +836,10 @@ public actor DictationArchive {
         let count = mutations[key, default: 1] - 1
         mutations[key] = count == 0 ? nil : count
         guard count == 0, let catalog = catalogs[key] else { return }
-        guard (try? capacity.writeBeyondLimit(Self.encodeCatalog(catalog), to: partition.appending(path: ArchiveCatalog.file))) != nil else { return }
+        if persistedCatalogs[key] != catalog {
+            guard (try? capacity.writeBeyondLimit(Self.encodeCatalog(catalog), to: partition.appending(path: ArchiveCatalog.file))) != nil else { return }
+            persistedCatalogs[key] = catalog
+        }
         try? RecordingFileSystem.remove(partition.appending(path: ArchiveCatalog.dirtyMarker))
     }
 
@@ -753,6 +855,15 @@ public actor DictationArchive {
         return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { UUID(uuidString: $0.lastPathComponent) != nil && FileManager.default.fileExists(atPath: $0.appending(path: "capture.json").path) }
             .map { try LibraryFiles.read(DictationCapture.self, at: $0.appending(path: "capture.json")) }
+    }
+
+    private func unpairedCaptureIDs(in partition: URL) throws -> [UUID] {
+        let directory = partition.appending(path: "captures")
+        guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
+        return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).compactMap { folder in
+            guard let id = UUID(uuidString: folder.lastPathComponent), !FileManager.default.fileExists(atPath: folder.appending(path: "capture.json").path) else { return nil }
+            return try results(in: folder).isEmpty ? nil : id
+        }
     }
 
     private func results(in folder: URL) throws -> [DictationResultVersion] {
