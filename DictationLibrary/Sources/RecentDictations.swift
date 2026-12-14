@@ -109,7 +109,7 @@ struct RecentGroup: Sendable {
     static let itemLimit = 32
     static let manifestByteLimit: Int64 = 1 << 20
     static let byteLimit: Int64 = 64 << 20
-    static let textHeadroom: Int64 = 64 << 10
+    static let textHeadroom = 2 * manifestByteLimit
     static let retention: TimeInterval = 7 * 86_400
     static let staleReservation: TimeInterval = 600
 
@@ -174,6 +174,13 @@ struct RecentGroup: Sendable {
     }
 
     private func write(_ state: RecentState, in partition: URL) throws {
+        var state = state
+        if state.retired.count + state.retiredAudio.count > 512 {
+            let removed = (Array(state.retired.values) + Array(state.retiredAudio.values)).sorted(by: >)[256]
+            state.retiredBefore = max(state.retiredBefore ?? removed, removed.addingTimeInterval(0.001))
+            state.retired = state.retired.filter { $0.value > removed }
+            state.retiredAudio = state.retiredAudio.filter { $0.value > removed }
+        }
         try LibraryFiles.write(state, to: partition.appending(path: "state.json"))
     }
 
@@ -285,6 +292,7 @@ struct RecentGroup: Sendable {
             var state = try Self.state(in: partition)
             guard let confirmed = state.off?.confirmedOffAt, fetchedAt > confirmed else { return false }
             state.off = nil
+            state.retiredBefore = max(state.retiredBefore ?? fetchedAt, fetchedAt)
             try write(state, in: partition)
             return true
         }
@@ -307,6 +315,13 @@ struct RecentGroup: Sendable {
             let existing = manifest.items.first { $0.captureID == candidate.captureID }
             var merged = existing ?? RecentItem(captureID: candidate.captureID, startedAt: candidate.startedAt, source: candidate.source, result: nil, audio: nil)
             if let result = candidate.result { merged.result = result }
+            guard merged.result != nil || (candidate.audio?.byteCount ?? Self.byteLimit) <= Self.byteLimit / 2 else { return .blocked }
+            if let audio = candidate.audio { merged.audio = audio }
+            let size = Int64(try LibraryFiles.encode(RecentManifest(items: [merged])).count)
+            guard size <= Self.manifestByteLimit else {
+                throw DictationLibraryError.capacityExceeded(limit: Self.manifestByteLimit, used: size)
+            }
+            merged.audio = existing?.audio
             var unlink: [UUID] = []
             var freed: Int64 = 0
             var stateChanged = false
@@ -314,7 +329,7 @@ struct RecentGroup: Sendable {
                 manifest.items.removeAll { $0.captureID == merged.captureID }
                 manifest.items.append(merged)
                 manifest.items.sort(by: RecentItem.precedes)
-                while try manifest.items.count > Self.itemLimit || (manifest.items.count > 1 && Int64(LibraryFiles.encode(manifest).count) > Self.manifestByteLimit) {
+                while try manifest.items.count > Self.itemLimit || Int64(LibraryFiles.encode(manifest).count) > Self.manifestByteLimit {
                     let dropped = manifest.items.removeLast()
                     state.retired[dropped.captureID] = dropped.startedAt
                     if let audio = dropped.audio { unlink.append(dropped.captureID); freed += audio.byteCount }
@@ -371,6 +386,12 @@ struct RecentGroup: Sendable {
                 if FileManager.default.fileExists(atPath: partition.path) { try write(state, in: partition) }
                 return false
             }
+            manifest.items[index].audio = reservation.audio
+            guard try LibraryFiles.encode(manifest).count <= Self.manifestByteLimit else {
+                try RecordingFileSystem.remove(staged)
+                try write(state, in: partition)
+                return false
+            }
             let destination = Self.audioURL(reservation.value.captureID, in: partition)
             try RecordingFileSystem.createProtectedDirectory(destination.deletingLastPathComponent())
             try staged.withUnsafeFileSystemRepresentation { source in
@@ -378,7 +399,6 @@ struct RecentGroup: Sendable {
                     guard let source, let target, Darwin.rename(source, target) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
                 }
             }
-            manifest.items[index].audio = reservation.audio
             try write(manifest, in: partition)
             try write(state, in: partition)
             return true

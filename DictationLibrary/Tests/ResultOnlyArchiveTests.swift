@@ -164,6 +164,16 @@ import Testing
         let certified = try await archive.export(to: fixture.directory.appending(path: "exports"))
         #expect(certified.manifest.complete)
         #expect(certified.manifest.completeness.unpairedResultCaptureIDs == [])
+        let another = try await TestSupport.recording(fixture.store)
+        let pending = TestSupport.result(for: another, text: "waiting", delivery: .selected)
+        try await fixture.store.addResult(pending)
+        try await TestSupport.eventually { await fixture.cloud.createdNames().contains(DictationLibrarySchema.resultName(pending.id)) }
+        try await archive.refresh()
+        for _ in 0..<2 {
+            let incomplete = try await archive.export(to: fixture.directory.appending(path: "exports"))
+            #expect(!incomplete.manifest.complete)
+        }
+        #expect(FileManager.default.fileExists(atPath: certified.directory.path))
     }
 
     @Test func reseedRestoresUnpairedResultsAndUploadsAudioBeforeItsCapture() async throws {

@@ -79,6 +79,7 @@ import Testing
         let names = await cloud.createdNames()
         let capture = try #require(names.firstIndex(of: DictationLibrarySchema.captureName(writer.id)))
         #expect(Set(names[(capture + 1)...]) == Set(results.map(Self.name)))
+        #expect(names.firstIndex(of: Self.name(results[0]))! < names.firstIndex(of: Self.name(raw))!)
     }
 
     @Test func noRecoverableAudioMeansNoEarlyResult() async throws {

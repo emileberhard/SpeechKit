@@ -127,7 +127,6 @@ public actor DictationArchive {
         let byteCount: Int64
     }
 
-    static let retainedExportCount = 2
     private static let stagingOriginal = "original.caf.partial"
     static let manifestFormatVersion = 1
     static let projectionBatchSize = 200
@@ -539,7 +538,11 @@ public actor DictationArchive {
         let sealed = try FileManager.default.contentsOfDirectory(at: accountDirectory, includingPropertiesForKeys: nil)
             .filter { !$0.lastPathComponent.hasPrefix(".") && $0.lastPathComponent != final.lastPathComponent }
             .sorted { $0.lastPathComponent > $1.lastPathComponent }
-        for old in sealed.dropFirst(Self.retainedExportCount - 1) { try RecordingFileSystem.remove(old) }
+        let lastComplete = try manifest.complete ? nil : sealed.first {
+            try LibraryFiles.read(DictationExportManifest.self, at: $0.appending(path: "manifest.json")).complete
+        }
+        let keep = lastComplete ?? sealed.first
+        for old in sealed where old != keep { try RecordingFileSystem.remove(old) }
         return DictationExport(directory: final, manifest: manifest)
     }
 

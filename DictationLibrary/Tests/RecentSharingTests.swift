@@ -126,6 +126,38 @@ import Testing
         #expect(try await pair.recent().map(\.captureID) == [after.id])
     }
 
+    @Test func remoteOffBlocksTheOtherAppsCachedConsentThroughReenable() async throws {
+        let pair = try await Pair()
+        defer { try? FileManager.default.removeItem(at: pair.directory) }
+        await pair.cloud.setProfile(Self.profile(archiveEnabled: false))
+        _ = try await pair.reader.refresh()
+        let writer = try await TestSupport.recording(pair.publisher)
+        try await pair.publisher.addResult(TestSupport.result(for: writer, text: "private", delivery: .selected))
+        _ = try await writer.finish()
+        try await pair.publisher.publishPending()
+        #expect(try RecentGroup.manifest(in: pair.groupFiles.partition("account-a")).items.isEmpty)
+        await pair.cloud.setProfile(Self.profile(archiveEnabled: true))
+        _ = try await pair.reader.refresh()
+        try await pair.publisher.publishPending()
+        #expect(try await pair.recent().isEmpty)
+    }
+
+    @Test func oversizedTextNeverEvictsThePreviousSnapshot() throws {
+        let directory = try TestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let group = try #require(RecentGroup(.publisher(groupIdentifier: "group.test", environment: "Development"), container: directory))
+        func item(_ text: String) -> RecentItem {
+            RecentItem(captureID: UUID(), startedAt: .now, source: "test",
+                result: .init(id: UUID(), createdAt: .now, text: text, model: "test", parentResultID: nil), audio: nil)
+        }
+        let first = item("retained")
+        _ = try group.prepare(first, account: "account-a", now: .now)
+        #expect(throws: DictationLibraryError.self) {
+            _ = try group.prepare(item(String(repeating: "x", count: 1 << 20)), account: "account-a", now: .now)
+        }
+        #expect(try RecentGroup.manifest(in: group.partition("account-a")).items.map(\.captureID) == [first.captureID])
+    }
+
     @Test func explicitOnAfterOffSharesOnlyLaterDictations() async throws {
         let pair = try await Pair()
         defer { try? FileManager.default.removeItem(at: pair.directory) }

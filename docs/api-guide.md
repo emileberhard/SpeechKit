@@ -439,7 +439,7 @@ unconfirmed; it is not encoded, so a decoded plan has none. `status().failures`
 
 Export snapshot: `<exportsRoot>/<sha256(account)>/<yyyyMMdd'T'HHmmss'Z'>-<nanoseconds>-<UUID>/`,
 built in `.staging-*` and renamed once `manifest.json` (written last) exists; the
-latest two are kept. Files are hard links to the write-once replica.
+latest export and the previous complete export are kept when available. Files are hard links to the write-once replica.
 `manifest.json`: `formatVersion` (1), `account.hash`, `createdAt`, `complete`
 (true only when the catch-up reached the end, every original is present, no
 record was rejected and no result lacks its capture), `freshness`

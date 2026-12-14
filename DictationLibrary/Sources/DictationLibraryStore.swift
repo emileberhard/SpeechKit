@@ -1023,6 +1023,7 @@ public actor DictationLibraryStore {
     }
 
     private func publishCapture(_ item: PublicationCapture, lease: DictationAccountSession) async throws {
+        let receipts = receiptGeneration
         let capture = item.capture
         guard let byteCount = capture.originalByteCount, byteCount > 0 else { throw DictationLibraryError.invalidCapture(capture.id) }
         let folder = item.folder
@@ -1042,16 +1043,19 @@ public actor DictationLibraryStore {
                 guard let hash = try await Self.stageChunk(of: original, offset: UInt64(index) * UInt64(chunkBytes), byteCount: expected, to: staging) else {
                     throw DictationLibraryError.contentConflict(capture.id.uuidString)
                 }
+                guard receipts == receiptGeneration else { throw ReceiptsReset() }
                 let record = DictationLibrarySchema.record(type: DictationLibrarySchema.chunkRecordType, name: name, payload: Data(), hash: hash)
                 record[DictationLibrarySchema.originalAssetKey] = CKAsset(fileURL: staging)
                 try await publish(record, lease: lease, folder: folder)
             }
             acknowledged = try Self.acknowledgements(folder)
         }
+        guard receipts == receiptGeneration else { throw ReceiptsReset() }
         if !acknowledged.contains(captureName) {
             let payload = try LibraryFiles.encode(capture.publishedForm)
             try await publish(DictationLibrarySchema.record(type: DictationLibrarySchema.captureRecordType, name: captureName, payload: payload, hash: LibraryFiles.hash(payload)), lease: lease, folder: folder)
         }
+        var parents: [CKRecord] = []
         for url in item.results {
             let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent)!
             let name = DictationLibrarySchema.resultName(id)
@@ -1059,7 +1063,16 @@ public actor DictationLibraryStore {
             let data = try Data(contentsOf: url)
             let result = try LibraryFiles.decode(DictationResultVersion.self, from: data)
             guard result.id == id, result.captureID == capture.id else { throw DictationLibraryError.invalidRecord(name) }
-            try await publish(DictationLibrarySchema.record(type: DictationLibrarySchema.resultRecordType, name: name, payload: data, hash: LibraryFiles.hash(data)), lease: lease, folder: folder)
+            let record = DictationLibrarySchema.record(type: DictationLibrarySchema.resultRecordType, name: name, payload: data, hash: LibraryFiles.hash(data))
+            if result.delivery == .unfiltered {
+                parents.append(record)
+            } else {
+                if inFlightRecords.contains(name) { return }
+                try await publish(record, lease: lease, folder: folder)
+            }
+        }
+        for parent in parents {
+            try await publish(parent, lease: lease, folder: folder)
         }
     }
 
@@ -1128,7 +1141,7 @@ public actor DictationLibraryStore {
         let data = try Data(contentsOf: url)
         let result = try LibraryFiles.decode(DictationResultVersion.self, from: data)
         guard result.id == id, result.captureID == captureID else { throw DictationLibraryError.invalidRecord(DictationLibrarySchema.resultName(id)) }
-        guard result.sharesEarly else { return false }
+        guard capture.plan.archiveEnabled, result.sharesEarly else { return false }
         let sent = try await publish(DictationLibrarySchema.record(type: DictationLibrarySchema.resultRecordType, name: DictationLibrarySchema.resultName(id), payload: data, hash: LibraryFiles.hash(data)), lease: lease, folder: folder)
         staleCaptures.insert(captureID)
         return sent
@@ -1216,9 +1229,7 @@ public actor DictationLibraryStore {
         guard let group = recentGroup, confirmed, session == lease, case .ready(let snapshot) = profile,
               snapshot.accountIdentifier == lease.accountIdentifier, snapshot.profile.archiveEnabled,
               let state = try? RecentGroup.state(in: group.partition(lease.accountIdentifier)) else { return false }
-        guard let off = state.off else { return true }
-        guard let confirmedOff = off.confirmedOffAt else { return false }
-        return snapshot.refreshedAt > confirmedOff
+        return state.off == nil
     }
 
     private func profileObserved(_ snapshot: DictationProfileSnapshot, fetched: Bool) {
@@ -1226,8 +1237,10 @@ public actor DictationLibraryStore {
         guard let group = recentGroup else { return }
         do {
             if !snapshot.profile.archiveEnabled {
-                if fetched { try group.confirmOff(account: snapshot.accountIdentifier, now: .now) }
-                if try group.purge(account: snapshot.accountIdentifier, explicitOff: false, now: .now) { group.notify() }
+                guard fetched else { return }
+                let changed = try group.purge(account: snapshot.accountIdentifier, explicitOff: true, now: .now)
+                try group.confirmOff(account: snapshot.accountIdentifier, now: .now)
+                if changed { group.notify() }
             } else if fetched {
                 if try group.clearConfirmedOff(account: snapshot.accountIdentifier, fetchedAt: snapshot.refreshedAt) { group.notify() }
                 requestRecent(nil)
@@ -1261,23 +1274,28 @@ public actor DictationLibraryStore {
                 recentReconcile = false
                 return
             }
-            var ids = recentWork
+            var ids = Array(recentWork)
             recentWork = []
-            let summaries: [CaptureSummary]
-            do { summaries = try await indexedCaptures() } catch {
-                recentFailure = DictationLibraryError(error)
-                return
-            }
-            let cutoff = Date.now.addingTimeInterval(-RecentGroup.retention)
-            let owned = summaries.filter { $0.account == lease.accountIdentifier && $0.startedAt >= cutoff }.sorted { $0.startedAt > $1.startedAt }
-            if recentReconcile {
+            if ids.isEmpty, recentReconcile {
                 recentReconcile = false
                 maintainRecent(account: lease.accountIdentifier)
-                ids.formUnion(owned.prefix(RecentGroup.itemLimit).map(\.id))
-            }
-            for summary in owned where ids.contains(summary.id) {
+                let cutoff = Date.now.addingTimeInterval(-RecentGroup.retention)
                 do {
-                    try await shareRecent(summary.id, group: group, lease: lease)
+                    let summaries = try await indexedCaptures()
+                    ids = summaries.filter { $0.account == lease.accountIdentifier && $0.startedAt >= cutoff }
+                        .sorted { $0.startedAt > $1.startedAt }.prefix(RecentGroup.itemLimit).map(\.id)
+                } catch {
+                    recentFailure = DictationLibraryError(error)
+                    return
+                }
+            }
+            for id in ids {
+                if !recentWork.isEmpty, !recentReconcile {
+                    recentReconcile = true
+                    break
+                }
+                do {
+                    try await shareRecent(id, group: group, lease: lease)
                     recentFailure = nil
                 } catch is CancellationError {
                     return
