@@ -127,6 +127,16 @@ public final class DictationCaptureWriter: Sendable {
         return try DictationCaptureWriter(capture: capture, folder: folder, capacity: LibraryCapacity(limit: capacityBytes)) { _ in }
     }
 
+    public static func sealedOriginal(in folder: URL) throws -> URL {
+        let original = folder.appending(path: "original.caf")
+        guard !FileManager.default.fileExists(atPath: original.path) else { return original }
+        let capture = try LibraryFiles.read(DictationCapture.self, at: folder.appending(path: "capture.json"))
+        guard let rate = capture.sampleRate else { throw DictationLibraryError.noAudio }
+        try OpusOriginal.seal(pcm: folder.appending(path: "journal/\(capture.id.uuidString)/audio.pcm"), sampleRate: rate,
+                              destination: original, capacity: LibraryCapacity(limit: .max))
+        return original
+    }
+
     public func configure(format: AVAudioFormat) throws {
         try state.withLock { state in
             guard state.phase == .recording, state.journal == nil else { throw DictationLibraryError.recordingFinished }

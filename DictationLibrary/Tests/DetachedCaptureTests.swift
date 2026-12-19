@@ -67,6 +67,18 @@ import Testing
         #expect(entry.capture.originalSHA256 != nil)
     }
 
+    @Test func anUnsealedCaptureCanBeSealedWithoutAStore() async throws {
+        let directory = try TestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let folder = try await Self.write(id: UUID(), expectedAccount: nil, into: directory.appending(path: "inbox"), sealing: false)
+
+        let original = try DictationCaptureWriter.sealedOriginal(in: folder)
+
+        #expect(original == folder.appending(path: "original.caf"))
+        #expect(try original.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0 > 0)
+        #expect(try DictationCaptureWriter.sealedOriginal(in: folder) == original)
+    }
+
     @Test func aCaptureExpectingAnotherAccountStaysOutOfThisAccount() async throws {
         let directory = try TestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
