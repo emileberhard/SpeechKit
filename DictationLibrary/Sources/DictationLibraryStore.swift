@@ -545,6 +545,31 @@ public actor DictationLibraryStore {
         }
     }
 
+    public func adopt(folder: URL) async throws -> DictationCapture {
+        try await measuredCapacity()
+        let capture = try LibraryFiles.read(DictationCapture.self, at: folder.appending(path: "capture.json"))
+        guard capture.account == nil, folder.lastPathComponent == capture.id.uuidString else { throw DictationLibraryError.invalidCapture(capture.id) }
+        if let existing = try findCaptureFolder(capture.id) {
+            let held = try LibraryFiles.read(DictationCapture.self, at: existing.appending(path: "capture.json"))
+            guard held.startedAt == capture.startedAt, held.source == capture.source else { throw DictationLibraryError.contentConflict(capture.id.uuidString) }
+            try RecordingFileSystem.remove(folder)
+            return held
+        }
+        let destination = files.folder(capture.id, account: nil)
+        let bytes = try LibraryFiles(root: folder).usedBytes()
+        try RecordingFileSystem.createProtectedDirectory(destination.deletingLastPathComponent())
+        try FileManager.default.moveItem(at: folder, to: destination)
+        try RecordingFileSystem.syncDirectory(destination.deletingLastPathComponent())
+        capacity.grow(bytes)
+        staleCaptures.insert(capture.id)
+        if capture.originalSHA256 == nil { _ = try await recoverInterruptedCaptures() }
+        if let session, confirmed { try await adoptCaptures(for: session) }
+        if publishing { publishAgain = true }
+        newWorkArrived()
+        requestRecent(capture.id)
+        return capture
+    }
+
     public func recoverInterruptedCaptures() async throws -> [DictationCapture] {
         var recovered: [DictationCapture] = []
         let candidates = Set(try await indexedCaptures().filter { !$0.sealed || $0.hasJournal }.map(\.folder.path))

@@ -282,7 +282,14 @@ separate local directory per container. The library never chooses a container.
   `beginCapture(plan:)` rejects a plan from an earlier account session.
   `DictationCaptureWriter.append(_:)` takes raw
   `AVAudioPCMBuffer`s before provider conversion; `finish()` seals a 48 kHz mono
-  Opus CAF (`originalURL`). `addResult(_:)` stores immutable result versions, each
+  Opus CAF (`originalURL`). A process that cannot own the store, such as a
+  keyboard extension, writes with `DictationCaptureWriter.detached(id:plan:source:expectedAccount:folder:capacityBytes:)`
+  into a folder named by the capture ID, under its own capacity; the owning
+  app passes that folder to `adopt(folder:)`, which moves it into the store
+  (sealing a journal left by a killed writer), assigns it once its expected
+  account is confirmed, and is idempotent. The caller must hand over only
+  folders whose writer has finished or died: another process's writer is
+  invisible to the store. `addResult(_:)` stores immutable result versions, each
   with the `DictationPlan` it ran under, in the capture's original account
   partition; it is `async` because it waits for the store's opening byte count.
   `publishPending()` creates deterministic records and is idempotent.

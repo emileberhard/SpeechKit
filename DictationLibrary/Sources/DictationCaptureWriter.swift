@@ -120,6 +120,13 @@ public final class DictationCaptureWriter: Sendable {
         try capacity.write(capture, to: folder.appending(path: "capture.json"))
     }
 
+    public static func detached(id: UUID, plan: DictationPlan, source: String, expectedAccount: String?, folder: URL, capacityBytes: Int64) throws -> DictationCaptureWriter {
+        guard capacityBytes > 0, !source.isEmpty else { throw DictationLibraryError.invalidConfiguration }
+        let capture = DictationCapture(formatVersion: 1, id: id, account: nil, source: source, startedAt: .now, sampleRate: nil, plan: plan, finishedAt: nil,
+                                       interrupted: false, originalSHA256: nil, originalByteCount: nil, expectedAccount: expectedAccount)
+        return try DictationCaptureWriter(capture: capture, folder: folder, capacity: LibraryCapacity(limit: capacityBytes)) { _ in }
+    }
+
     public func configure(format: AVAudioFormat) throws {
         try state.withLock { state in
             guard state.phase == .recording, state.journal == nil else { throw DictationLibraryError.recordingFinished }
