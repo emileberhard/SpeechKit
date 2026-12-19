@@ -289,7 +289,9 @@ separate local directory per container. The library never chooses a container.
   (sealing a journal left by a killed writer), assigns it once its expected
   account is confirmed, and is idempotent. The caller must hand over only
   folders whose writer has finished or died: another process's writer is
-  invisible to the store. `addResult(_:)` stores immutable result versions, each
+  invisible to the store. `DictationCaptureWriter.sealedOriginal(in:)` seals
+  such a folder's journal into `original.caf` without a store and returns the
+  existing original when there is one. `addResult(_:)` stores immutable result versions, each
   with the `DictationPlan` it ran under, in the capture's original account
   partition; it is `async` because it waits for the store's opening byte count.
   `publishPending()` creates deterministic records and is idempotent.
