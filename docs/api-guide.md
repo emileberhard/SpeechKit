@@ -813,15 +813,16 @@ and progressive upload emit it only for that commit, so automatic (VAD) commits
 arrive as `.committedTranscript` alone. OpenAI delivers segments in the order
 their items were committed, whatever order the provider completes them in, and
 a rejected commit after the VAD has already committed everything counts as an
-empty commit. ElevenLabs cannot tell its VAD commits from yours, so with VAD it
-also finalizes each automatic commit: count finalizations from the explicit
-`requestCommit()`, as `RealtimeDictation` does. A VAD commit that fires while
-your commit is in flight can still be counted as final, dropping any speech in
-the few hundred milliseconds between that VAD boundary and your commit; it needs
-a pause of at least the VAD silence threshold followed by speech right at the
-stop. The stream stays open until
-`disconnect()`, then finishes without an error; it throws only for provider or
-transport failures. `RealtimeTranscript` joins committed segments and skips
+empty commit.
+
+ElevenLabs also finalizes automatic commits. Like `RealtimeDictation`, ignore
+finalizations until you request the final commit. A VAD commit that arrives
+while your commit is in flight is indistinguishable from the final one. If you
+pause for the VAD silence threshold and speak again just before stopping, the
+last few hundred milliseconds of speech can be lost.
+
+The stream stays open until `disconnect()`, then finishes normally. Only
+provider or transport failures throw. `RealtimeTranscript` joins committed segments and skips
 segments that contain only sound-event tags such as `[music]`.
 
 ## Realtime ElevenLabs
