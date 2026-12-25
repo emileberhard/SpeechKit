@@ -15,6 +15,7 @@ public actor StreamingSpeechPlayer {
     private var playbackStarted = false
     private var playbackPrepared = false
     private var underrunCount = 0
+    private var playbackTask: Task<Void, Error>?
     private var playbackContinuation: CheckedContinuation<Void, Error>?
     private var playbackID = UUID()
     private var playbackAnalyzer: SpeechPlaybackAnalyzer?
@@ -53,7 +54,7 @@ public actor StreamingSpeechPlayer {
         playbackVisualizationHandler = onPlaybackVisualizationChanged
         playbackAnalyzer = onPlaybackVisualizationChanged == nil ? nil : SpeechPlaybackAnalyzer()
 
-        try await withTaskCancellationHandler {
+        let playback = Task {
             try await playStream(
                 stream,
                 playbackID: activePlaybackID,
@@ -61,7 +62,13 @@ public actor StreamingSpeechPlayer {
                 prepareForPlayback: prepareForPlayback,
                 onPlaybackStarted: onPlaybackStarted
             )
+        }
+        playbackTask = playback
+        defer { if playbackTask == playback { playbackTask = nil } }
+        try await withTaskCancellationHandler {
+            try await playback.value
         } onCancel: {
+            playback.cancel()
             Task {
                 await self.stop(playbackID: activePlaybackID)
             }
@@ -155,6 +162,7 @@ private extension StreamingSpeechPlayer {
                 await onPlaybackStarted?()
             }
 
+            try Task.checkCancellation()
             if pendingBufferCount > 0 {
                 try await waitForPlaybackToFinish()
             } else {
@@ -364,6 +372,7 @@ private extension StreamingSpeechPlayer {
     func stopPlayback(playbackID expectedPlaybackID: UUID? = nil, resumingWith error: Error) {
         guard expectedPlaybackID == nil || playbackID == expectedPlaybackID else { return }
         playbackID = UUID()
+        playbackTask?.cancel()
         stopEngine()
         pendingBufferCount = 0
         queuedAudioDuration = 0

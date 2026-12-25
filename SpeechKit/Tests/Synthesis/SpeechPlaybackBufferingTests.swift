@@ -4,6 +4,16 @@ import Testing
 
 @Suite("Speech playback buffering")
 struct SpeechPlaybackBufferingTests {
+    @Test func stopCancelsGenerationWhileWaitingForTheFirstChunk() async {
+        let player = StreamingSpeechPlayer()
+        let stream = SpeechAudioStream(unfolding: {
+            await player.stop()
+            try Task.checkCancellation()
+            return nil
+        })
+        await #expect(throws: CancellationError.self) { try await player.play(stream) }
+    }
+
     @Test("Automatic buffering waits when delivery is slower than playback")
     func automaticBufferingWaitsForSlowStream() {
         let shouldStart = SpeechStreamBufferingDecision.shouldStart(
