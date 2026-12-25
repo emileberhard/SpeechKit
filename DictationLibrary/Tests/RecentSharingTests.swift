@@ -296,7 +296,9 @@ import Testing
         let source = directory.appending(path: "original.caf")
         try Data("audio bytes".utf8).write(to: source)
         let audio = RecentItem.Audio(byteCount: 11, sha256: try LibraryFiles.hashFile(source))
-        let now = Date.now
+        let now = Date(timeIntervalSinceReferenceDate: 819_000_000.0.nextUp.nextUp.nextUp)
+        let storedNow = try LibraryFiles.decode([Date].self, from: LibraryFiles.encode([now]))[0]
+        try #require(storedNow > now)
         let item = RecentItem(captureID: UUID(), startedAt: now, source: "remotecoder",
             result: .init(id: UUID(), createdAt: now, text: "hi", model: "model-a", parentResultID: nil), audio: audio)
         guard case .committed(true, let reservation?) = try group.prepare(item, account: "account-a", now: now) else { Issue.record("no reservation"); return }

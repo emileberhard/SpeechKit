@@ -223,7 +223,7 @@ struct RecentGroup: Sendable {
                     changed = true
                 }
             }
-            let live = state.reservations.filter { $0.createdAt <= now && $0.createdAt > now.addingTimeInterval(-Self.staleReservation) }
+            let live = state.reservations.filter { abs($0.createdAt.timeIntervalSince(now)) < Self.staleReservation }
             let staging = partition.appending(path: "staging")
             if FileManager.default.fileExists(atPath: staging.path) {
                 let kept = Set(live.map { "\($0.id.uuidString).part" })
