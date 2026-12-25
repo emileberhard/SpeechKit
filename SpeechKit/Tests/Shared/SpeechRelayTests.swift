@@ -137,6 +137,20 @@ struct SpeechRelayTests {
         #expect(SpeechKitURLSessionFactory.realtimeSession(for: relay) !== SpeechKitURLSessionFactory.batchSession(for: relay))
     }
 
+    @Test(arguments: [
+        #"{"candidates":[{"content":{"parts":[{"text":"Hej"}]},"finishReason":"MAX_TOKENS"}]}"#,
+        #"{"candidates":[{"finishReason":"SAFETY"}]}"#,
+        #"{"promptFeedback":{"blockReason":"OTHER"}}"#,
+    ])
+    func geminiRepliesThatStoppedEarlyAreFailures(reply: String) async throws {
+        RelayMockURLProtocol.handlerStore.set { Self.response(for: $0, body: Data(reply.utf8)) }
+        defer { RelayMockURLProtocol.handlerStore.set(nil) }
+        let transport = SpeechRelayTransport(configure: { $0.protocolClasses = [RelayMockURLProtocol.self]; $0.waitsForConnectivity = false })
+        let relay = try SpeechRelay(baseURL: #require(URL(string: "https://gateway.test:8787/speech/gemini")), bearerToken: "rc1.installation", transport: transport)
+        let gemini = GeminiTranscriptionProvider(configuration: try .init(access: .relay(relay)))
+        await #expect(throws: SpeechKitError.self) { try await gemini.transcribe(Self.transcriptionRequest(fileExtension: "wav")) }
+    }
+
     @Test func azureRelayCarriesNoResourceEndpointOrSubscriptionKey() async throws {
         let capture = RelayRequestCapture()
         RelayMockURLProtocol.handlerStore.set { request in

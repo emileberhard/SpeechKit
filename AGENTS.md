@@ -81,16 +81,26 @@ credentials, personal configuration, raw provider output or recordings.
 - Pending captures are sealed, unpublished and owned by, or awaiting, the
   current account; status and publication share that predicate. Each pass recovers interrupted
   captures before verifying its account, sends pending selected results, then
-  publishes newest first, chunks before capture metadata before results, one
-  record per request. Only a `.selected`, nonempty, non-failure result of a
-  capture stamped for the confirmed session with recoverable audio may precede
-  its capture, sent when saved; never send an unfiltered parent, an unmarked
-  result or text without recoverable audio early. After a successful send,
+  publishes newest first, captures that stopped an earlier pass last. The last
+  audio chunk, the capture and its saved results go in one atomic request, so
+  one dictation is one iCloud write; earlier chunks go first, one per request.
+  Record types, names and payloads are unchanged, and readers accept any order.
+  A refused batch is resent record by record in that order. Only a `.selected`,
+  nonempty, non-failure result of a capture stamped for the confirmed session
+  with recoverable audio may precede its capture, sent alone when the original
+  is unsealed after 2 s, over 1 MiB or already uploading without it, or when the
+  audio took over 5 s or failed (later texts then go alone until audio is fast
+  again); never send
+  an unfiltered parent, an unmarked result or text without recoverable audio
+  early. A pass waits at most 10 s for the first result of a fresh, small,
+  uninterrupted capture. After a successful send,
   persist its receipt even if cancelled, fenced by the account and the receipt
   generation, by merging it into the durable set on the actor; never write a
   receipt set loaded before a suspension, and never send a record in flight.
   Pass-wide CloudKit/account failures stop publication and reclamation; other
-  errors remain typed capture failures. The store owns retries between passes
+  errors remain typed capture failures. `BoundedCloud` gives every CloudKit call
+  a deadline sized by its bytes; never call `CloudKitLibrary` past it, because
+  one call that never returns stops every later upload. The store owns retries between passes
   (2 s to 5 min backoff, Retry-After first), including re-fetching a profile
   the current session failed to fetch, and reports every pass through
   `publicationOutcomes()`; hosts own logs and background execution and need no

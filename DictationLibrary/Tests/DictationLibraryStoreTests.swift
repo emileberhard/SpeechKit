@@ -404,9 +404,9 @@ import Testing
 
         let limit = try await roomy.status().usedBytes / 2
         let tight = try await TestSupport.verifiedStore(directory, cloud: cloud, capacity: limit)
-        await cloud.failAfterSavingRecord(named: DictationLibrarySchema.captureName(pending.id))
+        await cloud.failCreate(named: DictationLibrarySchema.captureName(pending.id), with: CKError(.invalidArguments))
         let status = try await tight.publishPending()
-        #expect(status.usedBytes > limit / 2)
+        #expect(status.failures.map(\.captureID) == [pending.id])
         let entries = try await tight.entries()
         #expect(entries.first { $0.id == uploaded.id }?.originalURL == nil)
         #expect(entries.first { $0.id == pending.id }?.originalURL != nil)
@@ -732,7 +732,7 @@ import Testing
         #expect(resumed.pendingCaptureCount == 0)
         #expect(resumed.failures.isEmpty)
         let chunkCount = (original.count - 1) / chunkBytes + 1
-        #expect(await cloud.createCount == chunkCount + 2)
+        #expect(await cloud.createCount == chunkCount + 1)
         let records = await cloud.records
         for index in [1, 2] {
             let record = try #require(records[names[index]])

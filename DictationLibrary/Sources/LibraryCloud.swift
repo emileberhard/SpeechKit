@@ -6,7 +6,7 @@ protocol LibraryCloud: Sendable {
     func accountIdentifier() async throws -> String?
     func profile() async throws -> DictationProfile?
     func saveProfile(_ profile: DictationProfile) async throws
-    func create(_ record: CKRecord) async throws
+    func create(_ records: [CKRecord]) async throws
     func missing(_ ids: [CKRecord.ID]) async throws -> Set<CKRecord.ID>
     func records(_ ids: [CKRecord.ID], desiredKeys: [String]) async throws -> [CKRecord.ID: CKRecord]
     func changes(since token: Data?, desiredKeys: [String]) async throws -> LibraryCloudPage
@@ -36,6 +36,7 @@ public enum DictationLibrarySchema {
     public static let metadataKeys = [payloadKey, contentHashKey]
     static let zone = CKRecordZone.ID(zoneName: zoneName)
     static let chunkBytes = 8 * 1_024 * 1_024
+    static let bundledOriginalBytes: Int64 = 1_024 * 1_024
 
     public static let payloadKey = "payload"
     public static let contentHashKey = "contentHash"
@@ -95,9 +96,10 @@ struct CloudKitLibraryCloud: LibraryCloud {
 
     private var database: CKDatabase { get throws { try container.privateCloudDatabase } }
 
-    private func configured<T: Sendable>(_ body: @Sendable (CKDatabase) async throws -> T) async throws -> T {
+    private func configured<T: Sendable>(bytes: Int64 = 0, _ body: @Sendable (CKDatabase) async throws -> T) async throws -> T {
         let configuration = CKOperation.Configuration()
         configuration.qualityOfService = .userInitiated
+        configuration.timeoutIntervalForResource = BoundedCloud.limit(bytes: bytes) / .seconds(1)
         do { return try await database.configuredWith(configuration: configuration, body: body) }
         catch let error as CKError where error.code == .operationCancelled && Task.isCancelled { throw CancellationError() }
     }
@@ -163,16 +165,32 @@ struct CloudKitLibraryCloud: LibraryCloud {
         _ = try await configured { try await $0.modifyRecords(saving: [record], deleting: [], savePolicy: .ifServerRecordUnchanged, atomically: true).saveResults[id]?.get() }
     }
 
-    func create(_ record: CKRecord) async throws {
+    func create(_ records: [CKRecord]) async throws {
         try await CloudKitRetry().run {
             do {
-                let response = try await configured { try await $0.modifyRecords(saving: [record], deleting: [], savePolicy: .ifServerRecordUnchanged, atomically: true) }
-                guard let result = response.saveResults[record.recordID] else { throw DictationLibraryError.invalidRecord(record.recordID.recordName) }
-                _ = try result.get()
+                let response = try await configured(bytes: BoundedCloud.assetBytes(records)) {
+                    try await $0.modifyRecords(saving: records, deleting: [], savePolicy: .ifServerRecordUnchanged, atomically: true)
+                }
+                var rejected: [CKRecord.ID: any Error] = [:]
+                for record in records {
+                    switch response.saveResults[record.recordID] {
+                    case .success?: continue
+                    case .failure(let error)?: rejected[record.recordID] = error
+                    case nil: throw DictationLibraryError.invalidRecord(record.recordID.recordName)
+                    }
+                }
+                if !rejected.isEmpty { throw CKError(.partialFailure, userInfo: [CKPartialErrorsByItemIDKey: rejected]) }
             } catch {
-                try Self.acknowledge(error, for: record)
+                try Self.acknowledge(error, for: records)
             }
         }
+    }
+
+    static func acknowledge(_ error: any Error, for records: [CKRecord]) throws {
+        if let record = records.first, records.count == 1 { return try acknowledge(error, for: record) }
+        guard let cloud = error as? CKError, cloud.code == .partialFailure, let items = cloud.partialErrorsByItemID else { throw error }
+        let causes = records.compactMap { items[$0.recordID] }.filter { ($0 as? CKError)?.code != .batchRequestFailed }
+        throw causes.first { DictationLibraryError($0).stopsPublication } ?? causes.first ?? error
     }
 
     static func acknowledge(_ error: any Error, for record: CKRecord) throws {
@@ -268,7 +286,7 @@ struct CloudKitLibraryCloud: LibraryCloud {
     }
 
     @concurrent func originalChunk(_ id: CKRecord.ID) async throws -> Data {
-        let record = try await fetch { try await $0.record(for: id) }
+        let record = try await CloudKitRetry().run { try await configured(bytes: Int64(DictationLibrarySchema.chunkBytes)) { try await $0.record(for: id) } }
         guard record.recordType == DictationLibrarySchema.chunkRecordType,
               let asset = record[DictationLibrarySchema.originalAssetKey] as? CKAsset, let url = asset.fileURL else { throw DictationLibraryError.invalidRecord(id.recordName) }
         let bytes = try Data(contentsOf: url)

@@ -15,6 +15,9 @@ cleanup policy permits removal. Optional DictationLibrary stores account-scoped
 captures, originals, result versions and preferences in the caller's private
 CloudKit database, with the app's entitlements. It never selects a developer's
 container automatically. Archive replicas and exports remain app-owned files.
+Stores and replicas also keep a local delivery record of at most 500 dictations:
+their IDs, when each was saved, sent and received, and the last error code. It
+holds no text or audio and is never uploaded.
 When an iOS app opts into recent sharing, the library also copies each recent
 selected transcript and its sealed original into an App Group the host names,
 so another app of the same developer on that device can show it at once. The

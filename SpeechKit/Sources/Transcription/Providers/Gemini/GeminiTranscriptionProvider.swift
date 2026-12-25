@@ -64,9 +64,14 @@ public final class GeminiTranscriptionProvider: TranscriptionProvider {
 
         let decoded = try JSONDecoder().decode(GeminiAPI.GenerateContentResponse.self, from: data)
 
-        let text = decoded.candidates?
-            .first?
-            .content?
+        guard let candidate = decoded.candidates?.first else {
+            throw SpeechKitError.providerFailure("Gemini returned no transcript")
+        }
+        if let reason = candidate.finishReason, reason != "STOP" {
+            throw SpeechKitError.providerFailure("Gemini stopped before the transcript was complete: \(reason)")
+        }
+
+        let text = candidate.content?
             .parts?
             .filter { $0.thought != true }
             .compactMap(\.text)

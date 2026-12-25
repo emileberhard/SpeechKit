@@ -52,6 +52,7 @@ enum GeminiAPI {
 
         struct Candidate: Decodable {
             let content: Content?
+            let finishReason: String?
 
             struct Content: Decodable {
                 let parts: [Part]?
