@@ -304,9 +304,10 @@ separate local directory per container. The library never chooses a container.
   `.selected` result whose text is nonempty and whose kind is not `failure`
   is published on its own as soon as `addResult(_:)` stores it, provided the
   capture belongs to the confirmed session and has recoverable audio (journal
-  samples or a sealed original); it does not wait for sealing or for another
-  capture's upload, and a pass retries it first. Every other result keeps
-  chunks, capture, results order. Receipts are merged into the capture's
+  samples or a sealed original); it does not wait for another capture's upload,
+  and a pass retries it first. When the original is at most 1 MiB and sealed
+  within 2 s, text, audio and capture go in one atomic CloudKit write. Every
+  other result keeps chunks, capture, results order. Receipts are merged into the capture's
   durable set when each send completes, and a record in flight is never sent
   twice. Call `publishPending()` after sealing and on lifecycle recovery as
   before; it reconciles audio. `entry(for:)` reads one listed capture and
@@ -323,7 +324,11 @@ separate local directory per container. The library never chooses a container.
   A signed-out account waits for the next account notification. Hosts need no
   retry control: they observe every pass, requested or automatic, through
   `publicationOutcomes()` (trigger, duration, status or error, next attempt)
-  and log it.
+  and log it. `deliveries()` returns the last 500 dictations with when each was
+  saved, last attempted, sent (text and whole) and its last error as a domain
+  and code; `DictationArchive.deliveries()` adds when this device received
+  them. It is a local file without text or audio, meant for a host's
+  diagnostics.
   The store's read, recovery, publication and release calls share a capture
   index, which the first of them loads off the actor; later calls re-read only
   changed, unsealed or unreadable captures, so `status()` and
@@ -396,8 +401,9 @@ unconfirmed; it is not encoded, so a decoded plan has none. `status().failures`
   `awaitingVerification` captures.
 - Unacknowledged originals are never evicted. At the cap `beginCapture` or a
   seal throws `capacityExceeded` and the audio stays. The profile cache and
-  release markers are small control metadata written even at the cap, so a full
-  store can still refresh and free space. `publishPending()`
+  release markers, result text, upload receipts and account stamps are small and
+  written even at the cap, so a full store loses no text and can still refresh,
+  finish uploads and free space. `publishPending()`
   releases the current account's oldest originals whose records are all
   acknowledged by CloudKit until the store is at most half full, or until only
   unacknowledged, held and other-account audio remains; this is the only
@@ -1056,7 +1062,9 @@ reply is valid; missing labels for nonempty combined text remain an error.
 and not fully acknowledged. An active or empty recording is never pending.
 `publishPending()` first recovers interrupted captures, even without a verified
 account, then sends pending `.selected` results, then publishes newest first:
-chunks, capture, results. Completed writes
+chunks, capture, results, with the last chunk, the capture and its saved results
+in one atomic write. A pass waits up to 10 s for the first result of a fresh
+recording of at most 1 MiB. Completed writes
 keep their receipts across cancellation. A pass-wide account or CloudKit
 availability failure throws and prevents reclamation; an individual capture
 failure appears as `DictationCaptureFailure.error: DictationLibraryError` while
@@ -1072,4 +1080,6 @@ publication and record pass outcomes in their own diagnostic path.
 CloudKit calls use user-initiated QoS. Idempotent creates and fetches retry the
 four transient CloudKit codes up to three attempts and 15 seconds of total sleep;
 server Retry-After is honored or the pass stops. Offline/network-unavailable
-errors and profile saves do not retry within a pass.
+errors and profile saves do not retry within a pass. Every call has a deadline
+of 90 s per request plus one second per 16 KiB; reaching it is a retryable
+`cloudFailure` with `NSURLErrorTimedOut`.

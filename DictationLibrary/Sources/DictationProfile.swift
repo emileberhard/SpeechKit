@@ -168,6 +168,7 @@ extension DictationLibraryError {
             [.networkFailure, .networkUnavailable, .serviceUnavailable, .requestRateLimited,
              .zoneBusy, .notAuthenticated, .accountTemporarilyUnavailable, .quotaExceeded,
              .zoneNotFound, .userDeletedZone, .operationCancelled].contains(CKError.Code(rawValue: code))
+        case .cloudFailure(let domain, _): domain == NSURLErrorDomain
         default: false
         }
     }

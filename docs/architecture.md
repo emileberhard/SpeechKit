@@ -225,7 +225,9 @@ newest text a direct route while keeping every existing owner and record type.
 Early results. `DictationResultDelivery` marks which version the user received.
 A `.selected`, nonempty, non-failure result is sent as soon as `addResult`
 stores it, through the same store, receipts and typed failures, while another
-capture's upload may be suspended; the pass sends such results first. It is
+capture's upload may be suspended; the pass sends such results first. Since
+2026-12-25 it travels with a small sealed original in one write (see One write
+per dictation). It is
 eligible only for a capture stamped for the confirmed session that already has
 recoverable audio, so a reader never receives text for a capture that can
 vanish. Capture visibility still implies complete audio, unmarked results keep
@@ -314,10 +316,10 @@ A producer must publish a completed recording promptly without advertising an
 incomplete original. One pending predicate selects only sealed, unpublished
 captures in the current account. A pass owns interrupted-capture recovery before
 account verification, then sends pending selected results (see Instant
-dictations), then publishes newest first, one immutable record per request:
-audio chunks, capture metadata, results. This preserves installed
-readers' capture-before-result ordering while making capture visibility imply
-complete audio. The schema and atomic create policy stay unchanged.
+dictations), then publishes newest first: audio chunks, capture metadata,
+results, with the last chunk, the capture and its results in one atomic write.
+Capture visibility still implies complete audio. The schema and atomic create
+policy stay unchanged.
 
 The store actor alone removes empty captures. Finished empty writers with
 results remain addressable for late results during that store's lifetime;
@@ -363,7 +365,55 @@ which hosts log. Leaving retries to hosts produced a retry button in one app
 and none in another, and a capture that failed once waited for the next
 foreground.
 
-The alternative of batching or long-lived CloudKit operations would add partial
-commit and asset-lifetime responsibilities. Existing immutable records and
-receipts provide resumability with smaller requests; pass durations can later
-show whether round trips justify changing that boundary.
+### One write per dictation
+
+Decision, 2026-12-25. A dictation used to be three or more CloudKit writes, and
+every write asks Apple to wake the user's other devices. Apple rations those
+wake-ups, so three per dictation used the ration three times as fast. The last
+audio chunk, the capture and its saved results now go in one atomic
+`modifyRecords` call. Record types, names, payloads and hashes are identical to
+those of earlier releases, so old and new versions read each other's records;
+the change feed may return a batch in any order, which readers already accept.
+
+- Originals up to 1 MiB, more than a minute of speech, go with their text. A
+  larger original would delay the text, so its selected text still goes first
+  in its own write.
+- A result saved while its capture is sealing waits up to 2 s for the seal; a
+  pass waits up to 10 s after sealing for the first result of a fresh, small,
+  uninterrupted capture, then sends the audio without it.
+- Every chunk but the last goes in its own request, so an interrupted long
+  upload resumes from its receipts.
+- One bad record refuses the whole batch, so the store then sends the records
+  one by one, in the old order, and only the bad one stays pending. That path
+  also confirms records whose first answer was lost.
+
+Batching several captures in one write was rejected: one bad capture would hold
+up the others, and dictations rarely arrive together.
+
+### Calls that never return
+
+Decision, 2026-12-25. Recordings could reach iCloud hours after their text.
+CloudKit lets one operation run for seven days by default. A single upload that
+never answered kept its pass open, every later request joined that pass, and
+only restarting the app started a new one; the text kept arriving because it is
+sent beside the pass. `BoundedCloud` now ends any CloudKit call after 90 s per
+request plus one second per 16 KiB (about ten minutes for a full chunk), even if
+the call ignores cancellation, and the timeout is an ordinary retryable failure.
+A capture that stopped a pass goes last in the next one, a cancelled pass
+schedules a retry, and text that fails beside a running pass is tried again by
+it.
+
+### Storage at its limit
+
+Result text, upload receipts and the account stamp are written even at the
+storage limit, like the profile cache. Refusing them lost the text of the
+recording that reached the limit, and left a full store unable to record what
+iCloud already had, so it never freed space.
+
+### Delivery record
+
+`deliveries()` on the store and on the archive returns, per dictation, when it
+was saved, last attempted, sent and received, and the last error as a domain and
+code. It is a local file, `deliveries.json`, that never leaves the device, holds
+no text, audio, account or device name, and keeps 500 dictations, undelivered
+ones first. A damaged file starts over empty; nothing depends on it.

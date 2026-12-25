@@ -136,7 +136,6 @@ import Testing
         let reopened = try TestSupport.store(directory, cloud: cloud)
         _ = try await reopened.refresh()
         try await reopened.publishPending()
-        #expect(await cloud.createAttempts.count { $0 == Self.name(selected) } == 2)
         #expect(await cloud.createdNames().count { $0 == Self.name(selected) } == 1)
         #expect(try await reopened.status().pendingCaptureCount == 0)
     }

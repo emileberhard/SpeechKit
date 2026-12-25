@@ -26,9 +26,9 @@ actor FakeCloud: LibraryCloud {
     private var missingCheckFails = false
     private var createFailure: CKError?
     private var accountFailure: CKError?
-    private var heldCreateName: String?
-    private var heldCreate: CheckedContinuation<Void, Never>?
-    private var createHeldStarted: CheckedContinuation<Void, Never>?
+    private var recordFailures: [String: CKError] = [:]
+    private var heldNames: Set<String> = []
+    private var heldCreates: [String: CheckedContinuation<Void, Never>] = [:]
     let pageSize = 2
 
     init(account: String? = "account-a", profile: DictationProfile? = nil) {
@@ -37,6 +37,7 @@ actor FakeCloud: LibraryCloud {
     }
 
     func failCreates(_ error: CKError?) { createFailure = error }
+    func failCreate(named name: String, with error: CKError?) { recordFailures[name] = error }
     func createdNames() -> [String] { log }
 
     func setAccount(_ value: String?) { account = value }
@@ -71,37 +72,42 @@ actor FakeCloud: LibraryCloud {
     }
     func releaseProfileRead() { heldProfileRead?.resume(); heldProfileRead = nil }
 
-    func holdCreate(named name: String) { heldCreateName = name }
-    func waitUntilCreateHeld() async {
-        if heldCreate != nil { return }
-        await withCheckedContinuation { createHeldStarted = $0 }
+    func holdCreate(named name: String) { heldNames.insert(name) }
+    func waitUntilCreateHeld(named name: String? = nil) async {
+        while name.map({ heldCreates[$0] == nil }) ?? heldCreates.isEmpty { try? await Task.sleep(for: .milliseconds(1)) }
     }
-    func releaseCreate() { heldCreate?.resume(); heldCreate = nil }
+    func releaseCreate(named name: String? = nil) {
+        for held in name.map({ [$0] }) ?? Array(heldCreates.keys) { heldCreates.removeValue(forKey: held)?.resume() }
+    }
 
     func saveProfile(_ profile: DictationProfile) async throws { profileValue = profile }
 
-    func create(_ record: CKRecord) async throws {
-        if heldCreateName == record.recordID.recordName {
-            heldCreateName = nil
-            await withCheckedContinuation { heldCreate = $0; createHeldStarted?.resume(); createHeldStarted = nil }
+    func create(_ records: [CKRecord]) async throws {
+        let names = records.map(\.recordID.recordName)
+        for name in names where heldNames.remove(name) != nil {
+            await withCheckedContinuation { heldCreates[name] = $0 }
         }
         createCount += 1
-        createAttempts.append(record.recordID.recordName)
-        if let createFailure { throw createFailure }
-        let name = record.recordID.recordName
-        if let existing = records[name] {
-            guard existing.encryptedValues["contentHash"] as? String == record.encryptedValues["contentHash"] as? String else {
+        createAttempts += names
+        if let failure = createFailure ?? names.compactMap({ recordFailures[$0] }).first { throw failure }
+        let present = records.filter { self.records[$0.recordID.recordName] != nil }
+        if !present.isEmpty {
+            guard records.count == 1, let name = names.first else { throw CKError(.serverRecordChanged) }
+            guard self.records[name]?.encryptedValues["contentHash"] as? String == records[0].encryptedValues["contentHash"] as? String else {
                 throw DictationLibraryError.contentConflict(name)
             }
             return
         }
-        if let asset = record[DictationLibrarySchema.originalAssetKey] as? CKAsset, let url = asset.fileURL {
-            chunks[name] = try Data(contentsOf: url)
+        for record in records {
+            let name = record.recordID.recordName
+            if let asset = record[DictationLibrarySchema.originalAssetKey] as? CKAsset, let url = asset.fileURL {
+                chunks[name] = try Data(contentsOf: url)
+            }
+            self.records[name] = record
+            log.append(name)
         }
-        records[name] = record
-        log.append(name)
-        if failAfterSavingRecord == name {
-            failAfterSavingRecord = nil
+        if let failAfterSavingRecord, names.contains(failAfterSavingRecord) {
+            self.failAfterSavingRecord = nil
             throw CKError(.networkUnavailable)
         }
     }
@@ -166,8 +172,8 @@ enum TestSupport {
         return url
     }
 
-    static func store(_ directory: URL, cloud: FakeCloud, capacity: Int64 = 256 * 1_024 * 1_024, chunkBytes: Int = 16 * 1_024, schedule: PublicationSchedule? = nil) throws -> DictationLibraryStore {
-        try DictationLibraryStore(directory: directory, source: "test", capacityBytes: capacity, cloud: cloud, chunkBytes: chunkBytes, schedule: schedule)
+    static func store(_ directory: URL, cloud: any LibraryCloud, capacity: Int64 = 256 * 1_024 * 1_024, chunkBytes: Int = 16 * 1_024, schedule: PublicationSchedule? = nil, resultWindow: Duration = .zero) throws -> DictationLibraryStore {
+        try DictationLibraryStore(directory: directory, source: "test", capacityBytes: capacity, cloud: cloud, chunkBytes: chunkBytes, schedule: schedule, resultWindow: resultWindow)
     }
 
     static func archive(_ directory: URL, cloud: FakeCloud, capacity: Int64 = 256 * 1_024 * 1_024) throws -> DictationArchive {

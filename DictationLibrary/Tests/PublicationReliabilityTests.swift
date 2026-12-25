@@ -72,7 +72,7 @@ import Testing
         let reader = try TestSupport.archive(directory.appending(path: "reader"), cloud: cloud)
         try await reader.refresh()
         #expect(try await reader.entries().isEmpty)
-        #expect(await cloud.records.keys.contains(DictationLibrarySchema.chunkName(newer.id, index: 0)))
+        #expect(await cloud.records.isEmpty)
         await cloud.releaseCreate()
         _ = try await pass.value
         let order = await cloud.createdNames()

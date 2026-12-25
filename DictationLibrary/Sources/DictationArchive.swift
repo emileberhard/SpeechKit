@@ -140,9 +140,10 @@ public actor DictationArchive {
     private var catalogLoad: Task<LoadedCatalogs, any Error>?
     private var mutations: [String: Int] = [:]
     private var recoveredPartitions: Set<String> = []
+    private var journal: DeliveryJournal
 
     public init(directory: URL, capacityBytes: Int64, containerIdentifier: String) throws {
-        try self.init(directory: directory, capacityBytes: capacityBytes, cloud: CloudKitLibraryCloud(containerIdentifier: containerIdentifier))
+        try self.init(directory: directory, capacityBytes: capacityBytes, cloud: BoundedCloud(cloud: CloudKitLibraryCloud(containerIdentifier: containerIdentifier)))
     }
 
     init(directory: URL, capacityBytes: Int64, cloud: any LibraryCloud, chunkBytes: Int = DictationLibrarySchema.chunkBytes) throws {
@@ -152,7 +153,10 @@ public actor DictationArchive {
         self.chunkBytes = chunkBytes
         try RecordingFileSystem.createProtectedDirectory(directory)
         capacity = LibraryCapacity(limit: capacityBytes)
+        journal = DeliveryJournal(root: files.root, capacity: capacity)
     }
+
+    public func deliveries() -> [DictationDelivery] { journal.deliveries }
 
     @discardableResult public func refresh() async throws -> DictationCatchUpReport {
         try await refresh(onPage: { _ in })
@@ -185,6 +189,7 @@ public actor DictationArchive {
                 }
                 guard try await cloud.accountIdentifier() == account else { throw DictationLibraryError.accountChanged }
                 var affected: Set<UUID> = []
+                var received: (captures: Set<UUID>, texts: Set<UUID>) = ([], [])
                 deletions += page.deletedCount
                 if !page.records.isEmpty {
                     mutated = true
@@ -193,14 +198,19 @@ public actor DictationArchive {
                     for record in page.records {
                         guard let applied = try applyIsolated(record, in: partition, problems: &state.problems) else { continue }
                         switch applied.kind {
-                        case .newCapture: newCaptures += 1; affected.insert(applied.captureID)
-                        case .newResult: newResults += 1; affected.insert(applied.captureID)
+                        case .newCapture: newCaptures += 1; affected.insert(applied.captureID); received.captures.insert(applied.captureID)
+                        case .newResult: newResults += 1; affected.insert(applied.captureID); received.texts.insert(applied.captureID)
                         case .ignored, .unchanged: break
                         }
                     }
                     state.token = page.token
                     state.reachedEnd = false
                     try writeState(state, in: partition)
+                    let now = Date.now
+                    journal.update(affected) {
+                        if received.captures.contains($0.id) { $0.receivedAt = now }
+                        if received.texts.contains($0.id) { $0.textReceivedAt = $0.textReceivedAt ?? now }
+                    }
                 } else if page.token != state.token {
                     state.token = page.token
                     state.reachedEnd = false
@@ -324,7 +334,7 @@ public actor DictationArchive {
                     throw DictationLibraryError.invalidRecord(pending.lastPathComponent)
                 }
                 guard try await cloud.accountIdentifier() == account else { throw DictationLibraryError.accountChanged }
-                do { try await cloud.create(DictationLibrarySchema.record(type: DictationLibrarySchema.resultRecordType, name: DictationLibrarySchema.resultName(result.id), payload: payload, hash: LibraryFiles.hash(payload))) }
+                do { try await cloud.create([DictationLibrarySchema.record(type: DictationLibrarySchema.resultRecordType, name: DictationLibrarySchema.resultName(result.id), payload: payload, hash: LibraryFiles.hash(payload))]) }
                 catch let error as DictationLibraryError { throw error }
                 catch { throw DictationLibraryError.cloudFailure(domain: (error as NSError).domain, code: (error as NSError).code) }
                 guard try await cloud.accountIdentifier() == account else { throw DictationLibraryError.accountChanged }
@@ -415,7 +425,7 @@ public actor DictationArchive {
 
     private func restoreRecord(_ record: CKRecord, account: String) async throws {
         guard try await verifiedAccount() == account else { throw DictationLibraryError.accountChanged }
-        try await cloud.create(record)
+        try await cloud.create([record])
         guard try await verifiedAccount() == account else { throw DictationLibraryError.accountChanged }
     }
 
@@ -747,7 +757,7 @@ public actor DictationArchive {
         guard !capacity.isMeasured else { return }
         catalogs = loaded.catalogs
         persistedCatalogs = loaded.catalogs
-        capacity.measured(loaded.byteCount)
+        capacity.measured(loaded.byteCount + journal.byteCount)
         catalogLoad = nil
     }
 
