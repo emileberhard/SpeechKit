@@ -111,6 +111,7 @@ public struct DictationRecordingStore<Owner: Codable & Sendable>: Sendable {
             guard RecordingFileSystem.isMissing(error) else { throw error }
             return Inventory()
         }
+        let root = directory.resolvingSymlinksInPath()
         let open = OpenDictationRecordings.snapshot()
         var inventory = Inventory()
         for entry in entries {
@@ -118,7 +119,7 @@ public struct DictationRecordingStore<Owner: Codable & Sendable>: Sendable {
                   (try? entry.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else {
                 continue
             }
-            guard !open.contains(id) else {
+            guard !open.contains(DictationRecordingFormat.folder(for: id, in: root)) else {
                 inventory.openCount += 1
                 continue
             }

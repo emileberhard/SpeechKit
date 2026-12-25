@@ -63,18 +63,18 @@ enum DictationRecordingInventory {
 }
 
 enum OpenDictationRecordings {
-    private static let ids = Mutex<Set<UUID>>([])
+    private static let folders = Mutex<Set<URL>>([])
 
-    static func insert(_ id: UUID) {
-        ids.withLock { _ = $0.insert(id) }
+    static func insert(_ folder: URL) {
+        folders.withLock { _ = $0.insert(folder) }
     }
 
-    static func remove(_ id: UUID) {
-        ids.withLock { _ = $0.remove(id) }
+    static func remove(_ folder: URL) {
+        folders.withLock { _ = $0.remove(folder) }
     }
 
-    static func snapshot() -> Set<UUID> {
-        ids.withLock { $0 }
+    static func snapshot() -> Set<URL> {
+        folders.withLock { $0 }
     }
 }
 
