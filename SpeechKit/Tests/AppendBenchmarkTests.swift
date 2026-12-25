@@ -37,7 +37,7 @@ struct AppendBenchmarkTests {
     @Test func realtimeInputAppend() {
         let chunk = Data(repeating: 1, count: 640)
         Self.report("realtimeInputAppend x20000") {
-            let (_, signal) = AsyncStream<RealtimeDictationSignal>.makeStream()
+            let (_, signal) = AsyncThrowingStream<RealtimeDictationSignal, Error>.makeStream()
             let input = RealtimeDictationInput(bytesPerSecond: 32_000, maximumPendingByteCount: 64 * 1_024 * 1_024, signal: signal)
             for _ in 0..<20_000 {
                 input.append(chunk)

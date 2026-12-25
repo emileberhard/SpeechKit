@@ -107,7 +107,7 @@ struct RealtimeDictationTests {
     }
 
     @Test func pendingAudioStaysWithinItsLimit() async {
-        let (signals, signal) = AsyncStream<RealtimeDictationSignal>.makeStream()
+        let (signals, signal) = AsyncThrowingStream<RealtimeDictationSignal, Error>.makeStream()
         let input = RealtimeDictationInput(bytesPerSecond: 32_000, maximumPendingByteCount: 4, signal: signal)
 
         input.append(Data(count: 2))
@@ -117,16 +117,14 @@ struct RealtimeDictationTests {
         signal.finish()
 
         #expect(input.pendingByteCount == 4)
-        var rejections: [DictationFailure?] = []
-        for await received in signals {
-            guard case .inputRejected(let error) = received else { continue }
-            rejections.append((error as? RealtimeDictationError).map(DictationFailure.init))
+        let rejection = await #expect(throws: RealtimeDictationError.self) {
+            for try await _ in signals { Issue.record("Expected only the rejection") }
         }
-        #expect(rejections == [.audioBufferOverflow])
+        #expect(rejection.map(DictationFailure.init) == .audioBufferOverflow)
     }
 
-    @Test func finishCountsAudioTheProviderHasNotHadTimeToProcess() async {
-        let (signals, signal) = AsyncStream<RealtimeDictationSignal>.makeStream()
+    @Test func finishCountsAudioTheProviderHasNotHadTimeToProcess() async throws {
+        let (signals, signal) = AsyncThrowingStream<RealtimeDictationSignal, Error>.makeStream()
         let input = RealtimeDictationInput(bytesPerSecond: 32_000, maximumPendingByteCount: 1_000_000, signal: signal)
         input.append(Data(count: 64_000))
         input.append(Data(count: 32_000))
@@ -136,7 +134,7 @@ struct RealtimeDictationTests {
         signal.finish()
 
         var requests: [(audio: Int, unprocessed: Int)] = []
-        for await received in signals {
+        for try await received in signals {
             if case .finishRequested(let audio, let unprocessed) = received { requests.append((audio, unprocessed)) }
         }
         #expect(requests.count == 1)

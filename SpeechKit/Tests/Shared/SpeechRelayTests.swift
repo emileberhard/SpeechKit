@@ -175,6 +175,30 @@ struct SpeechRelayTests {
         #expect(request.value(forHTTPHeaderField: "Ocp-Apim-Subscription-Key") == nil)
     }
 
+    @Test func disconnectingCannotEndTheNextStream() async throws {
+        func reconnect(
+            _ connection: isolated RealtimeWebSocketConnection<Data>,
+            to request: URLRequest
+        ) async throws -> AsyncThrowingStream<Data, Error> {
+            _ = try await connection.connect(request: request)
+            connection.disconnect()
+            return try await connection.connect(request: request, initialMessage: "setup")
+        }
+
+        let server = try OneShotWebSocketServer { request in
+            Self.upgradeResponse(for: request) + Data([0x81, 2]) + Data("ok".utf8)
+        }
+        let port = try await server.start()
+        defer { server.stop() }
+        let connection = Self.webSocketConnection(relay: nil)
+        let request = URLRequest(url: URL(string: "ws://127.0.0.1:\(port)/")!)
+        let stream = try await reconnect(connection, to: request)
+        var events = stream.makeAsyncIterator()
+        let received = try await events.next()
+        await connection.disconnect()
+        #expect(received == Data("ok".utf8))
+    }
+
     @Test func surfacesARejectedWebSocketUpgradeAsItsHTTPStatus() async throws {
         let error = try await Self.webSocketFailure(relay: Self.speechRelay("openai")) { _ in
             Data("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
@@ -318,7 +342,9 @@ struct SpeechRelayTests {
         let port = try await server.start()
         defer { server.stop() }
         return try await #require(throws: SpeechKitError.self) {
-            try await drain(port: port, relay: relay)
+            let connection = webSocketConnection(relay: relay)
+            let stream = try await connection.connect(request: URLRequest(url: URL(string: "ws://127.0.0.1:\(port)/")!))
+            for try await _ in stream {}
         }
     }
 
@@ -346,8 +372,8 @@ struct SpeechRelayTests {
         )
     }
 
-    private static func drain(port: UInt16, relay: SpeechRelay?) async throws {
-        let connection = RealtimeWebSocketConnection<Data>(
+    private static func webSocketConnection(relay: SpeechRelay?) -> RealtimeWebSocketConnection<Data> {
+        RealtimeWebSocketConnection(
             providerName: "Relay test",
             logger: Logger(subsystem: "SpeechKitTests", category: "SpeechRelayTests"),
             session: URLSession(configuration: .ephemeral),
@@ -359,8 +385,6 @@ struct SpeechRelayTests {
             invalidMessageError: { SpeechKitError.providerFailure($0) },
             pingInterval: nil
         )
-        let stream = try await connection.connect(request: URLRequest(url: URL(string: "ws://127.0.0.1:\(port)/")!))
-        for try await _ in stream {}
     }
 
     private static func upgradeResponse(for request: String) -> Data {

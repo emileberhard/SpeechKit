@@ -21,16 +21,14 @@ public actor ElevenLabsRealtimeSession {
             logger: logger,
             session: session ?? SpeechKitURLSessionFactory.realtimeSession(for: configuration.access),
             relay: configuration.access.relay,
-            decodeEvent: { data in try ElevenLabsRealtimeAPI.decodeEvent(from: data) },
+            decodeEvent: ElevenLabsRealtimeAPI.decodeEvent(from:),
             isReadyEvent: { event in
-                if case .sessionStarted = event {
-                    return true
-                }
+                if case .sessionStarted = event { return true }
                 return false
             },
             alreadyConnectedError: ElevenLabsRealtimeSessionError.alreadyConnected,
             notConnectedError: ElevenLabsRealtimeSessionError.notConnected,
-            invalidMessageError: { ElevenLabsRealtimeSessionError.invalidMessage($0) }
+            invalidMessageError: ElevenLabsRealtimeSessionError.invalidMessage
         )
     }
 
@@ -61,7 +59,7 @@ public actor ElevenLabsRealtimeSession {
             previousText: hasSentFirstAudioChunk ? nil : firstChunkPreviousText
         )
 
-        let message = try encodeMessage(payload)
+        let message = try connection.encodeMessage(payload)
         logger.debug(
             "Outgoing ElevenLabs realtime chunk #\(self.sentChunkCount + 1, privacy: .public): bytes=\(audioData.count, privacy: .public) base64Chars=\(payload.audioBase64.count, privacy: .public) sampleRate=\(payload.sampleRate, privacy: .public) previousTextLen=\(payload.previousText?.count ?? 0, privacy: .public)"
         )
@@ -127,7 +125,7 @@ public actor ElevenLabsRealtimeSession {
         // The production socket and ElevenLabs' current JavaScript SDK commit
         // with an empty audio chunk. The standalone `message_type: commit`
         // shown in one docs surface is rejected by the live VAD endpoint.
-        try encodeMessage(
+        try connection.encodeMessage(
             ElevenLabsRealtimeAPI.InputAudioChunkPayload(
                 audioBase64: "",
                 commit: true,
@@ -135,14 +133,6 @@ public actor ElevenLabsRealtimeSession {
                 previousText: nil
             )
         )
-    }
-
-    private func encodeMessage<T: Encodable>(_ payload: T) throws -> String {
-        let data = try JSONEncoder().encode(payload)
-        guard let string = String(data: data, encoding: .utf8) else {
-            throw ElevenLabsRealtimeSessionError.invalidMessage("Encoded payload was not valid UTF-8")
-        }
-        return string
     }
 }
 

@@ -1,11 +1,9 @@
 import Foundation
 import OSLog
-import Synchronization
 
 actor RealtimeWebSocketConnection<Event: Sendable> {
     typealias EventDecoder = @Sendable (Data) throws -> Event?
-    typealias ReadyEventPredicate = @Sendable (Event) -> Bool
-    typealias TerminalEventPredicate = @Sendable (Event) -> Bool
+    typealias EventPredicate = @Sendable (Event) -> Bool
     typealias InvalidMessageErrorBuilder = @Sendable (String) -> any Error & Sendable
 
     private let providerName: String
@@ -13,21 +11,32 @@ actor RealtimeWebSocketConnection<Event: Sendable> {
     private let session: URLSession
     private let relay: SpeechRelay?
     private let decodeEvent: EventDecoder
-    private let isReadyEvent: ReadyEventPredicate
-    private let isTerminalEvent: TerminalEventPredicate?
+    private let isReadyEvent: EventPredicate
+    private let isTerminalEvent: EventPredicate?
     private let alreadyConnectedError: any Error & Sendable
     private let notConnectedError: any Error & Sendable
     private let invalidMessageError: InvalidMessageErrorBuilder
     private let pingInterval: Duration?
 
-    private var webSocketTask: URLSessionWebSocketTask?
-    private var receiveTask: Task<Void, Never>?
-    private var pingTask: Task<Void, Never>?
-    private var continuation: AsyncThrowingStream<Event, Error>.Continuation?
-    private var pendingReadyContinuations: [CheckedContinuation<Void, Error>] = []
-    private(set) var isReady = false
+    private struct Socket {
+        let task: URLSessionWebSocketTask
+        let events: AsyncThrowingStream<Event, Error>.Continuation
+        let receiver: Task<Void, Never>
+        let pinger: Task<Void, Never>?
+        var waiters: [CheckedContinuation<Void, Error>] = []
+        var isReady = false
+
+        mutating func markReady() {
+            isReady = true
+            for waiter in waiters { waiter.resume() }
+            waiters.removeAll()
+        }
+    }
+
+    private var socket: Socket?
     private var hasTerminated = false
-    private var isDisconnecting = false
+
+    var isReady: Bool { socket?.isReady == true }
 
     init(
         providerName: String,
@@ -35,8 +44,8 @@ actor RealtimeWebSocketConnection<Event: Sendable> {
         session: URLSession,
         relay: SpeechRelay?,
         decodeEvent: @escaping EventDecoder,
-        isReadyEvent: @escaping ReadyEventPredicate,
-        isTerminalEvent: TerminalEventPredicate? = nil,
+        isReadyEvent: @escaping EventPredicate,
+        isTerminalEvent: EventPredicate? = nil,
         alreadyConnectedError: any Error & Sendable,
         notConnectedError: any Error & Sendable,
         invalidMessageError: @escaping InvalidMessageErrorBuilder,
@@ -55,230 +64,139 @@ actor RealtimeWebSocketConnection<Event: Sendable> {
         self.pingInterval = pingInterval
     }
 
-    func connect(request: URLRequest) throws -> AsyncThrowingStream<Event, Error> {
-        guard webSocketTask == nil else {
-            throw alreadyConnectedError
-        }
+    func connect(request: URLRequest, initialMessage: String? = nil) async throws -> AsyncThrowingStream<Event, Error> {
+        guard socket == nil else { throw alreadyConnectedError }
 
         let task = session.webSocketTask(with: request)
-        task.resume()
-        logger.info("Connecting \(self.providerName, privacy: .public) session to \(Self.logDescription(for: request.url), privacy: .public)")
-
-        webSocketTask = task
-        isReady = false
-        hasTerminated = false
-        isDisconnecting = false
-
-        let stream = AsyncThrowingStream<Event, Error> { continuation in
-            self.continuation = continuation
-            continuation.onTermination = { @Sendable [weak self] _ in
-                Task {
-                    await self?.disconnect(code: .normalClosure)
-                }
-            }
+        let (stream, events) = AsyncThrowingStream<Event, Error>.makeStream()
+        events.onTermination = { [weak self] reason in
+            guard case .cancelled = reason else { return }
+            Task { await self?.close(task, code: .normalClosure) }
         }
 
-        startReceiveLoop()
-        startPingLoop(for: task)
+        hasTerminated = false
+        socket = Socket(
+            task: task,
+            events: events,
+            receiver: Task { await receiveEvents(from: task) },
+            pinger: pingInterval.map { interval in
+                Task { await ping(task, every: interval) }
+            }
+        )
+        task.resume()
+        logger.info("Connecting \(self.providerName, privacy: .public) session to \(Self.logDescription(for: request.url), privacy: .public)")
+        if let initialMessage {
+            do {
+                try await send(initialMessage)
+            } catch {
+                close(task, code: .goingAway)
+                throw error
+            }
+        }
         return stream
     }
 
     func waitUntilReady() async throws {
-        if isReady {
-            return
+        if isReady { return }
+        guard socket != nil else { throw notConnectedError }
+        try await withCheckedThrowingContinuation { (waiter: CheckedContinuation<Void, Error>) in
+            socket?.waiters.append(waiter)
         }
+    }
 
-        guard webSocketTask != nil else {
-            throw notConnectedError
+    nonisolated func encodeMessage(_ payload: some Encodable) throws -> String {
+        let data = try JSONEncoder().encode(payload)
+        guard let message = String(data: data, encoding: .utf8) else {
+            throw invalidMessageError("Encoded payload was not valid UTF-8")
         }
-
-        try await withCheckedThrowingContinuation { continuation in
-            logger.debug("Waiting for \(self.providerName, privacy: .public) session readiness")
-            pendingReadyContinuations.append(continuation)
-        }
+        return message
     }
 
     func send(_ message: String) async throws {
-        guard let webSocketTask else {
-            throw notConnectedError
-        }
+        try await send(.string(message))
+    }
 
+    func send(_ message: URLSessionWebSocketTask.Message) async throws {
+        guard let task = socket?.task else { throw notConnectedError }
         do {
-            try await webSocketTask.send(.string(message))
+            try await task.send(message)
         } catch {
-            throw transportError(error, task: webSocketTask)
+            throw transportError(error, task: task)
         }
     }
 
-    func send(_ data: Data) async throws {
-        guard let webSocketTask else {
-            throw notConnectedError
+    func waitUntilTerminal(timeout: Duration) async throws -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while !hasTerminated && ContinuousClock.now < deadline {
+            guard socket != nil else { throw notConnectedError }
+            try await Task.sleep(for: .milliseconds(10))
         }
-
-        do {
-            try await webSocketTask.send(.data(data))
-        } catch {
-            throw transportError(error, task: webSocketTask)
-        }
-    }
-
-    func waitUntilTerminal(timeout: Duration, pollInterval: Duration = .milliseconds(10)) async throws -> Bool {
-        let clock = ContinuousClock()
-        let startedAt = clock.now
-
-        while startedAt.duration(to: clock.now) < timeout {
-            if hasTerminated {
-                return true
-            }
-            guard webSocketTask != nil else {
-                throw notConnectedError
-            }
-            try await Task.sleep(for: pollInterval)
-        }
-
         return hasTerminated
     }
 
     func disconnect(code: URLSessionWebSocketTask.CloseCode = .normalClosure) {
-        guard webSocketTask != nil || receiveTask != nil || continuation != nil else {
-            return
+        guard let task = socket?.task else { return }
+        close(task, code: code)
+    }
+
+    private func close(
+        _ task: URLSessionWebSocketTask,
+        code: URLSessionWebSocketTask.CloseCode,
+        error: (any Error)? = nil
+    ) {
+        guard socket?.task === task, let current = socket.take() else { return }
+        current.receiver.cancel()
+        current.pinger?.cancel()
+        current.events.finish(throwing: error)
+        task.cancel(with: code, reason: nil)
+        for waiter in current.waiters {
+            waiter.resume(throwing: error ?? notConnectedError)
         }
-
-        isDisconnecting = true
-        receiveTask?.cancel()
-        receiveTask = nil
-        pingTask?.cancel()
-        pingTask = nil
-
-        let currentContinuation = continuation
-        continuation = nil
-        currentContinuation?.finish()
-
-        webSocketTask?.cancel(with: code, reason: nil)
-        webSocketTask = nil
-        isReady = false
-        hasTerminated = false
-        finishPendingReadyContinuations(with: notConnectedError)
         logger.info("Disconnected \(self.providerName, privacy: .public) session with code \(code.rawValue, privacy: .public)")
     }
 
-    private func startReceiveLoop() {
-        receiveTask?.cancel()
-        receiveTask = Task { [weak self] in
-            await self?.runReceiveLoop()
-        }
-    }
-
-    private func startPingLoop(for task: URLSessionWebSocketTask) {
-        pingTask?.cancel()
-
-        guard let pingInterval else { return }
-
-        pingTask = Task { [weak self] in
-            while !Task.isCancelled {
-                do {
-                    try await Task.sleep(for: pingInterval)
-                    try Task.checkCancellation()
-                    try await Self.sendPing(on: task)
-                } catch is CancellationError {
-                    return
-                } catch {
-                    await self?.handlePingFailure(error, task: task)
-                    return
-                }
-            }
-        }
-    }
-
-    private func runReceiveLoop() async {
+    private func receiveEvents(from task: URLSessionWebSocketTask) async {
         do {
             while !Task.isCancelled {
-                guard let webSocketTask else {
-                    throw notConnectedError
-                }
-
                 let message: URLSessionWebSocketTask.Message
                 do {
-                    message = try await webSocketTask.receive()
+                    message = try await task.receive()
                 } catch {
-                    throw transportError(error, task: webSocketTask)
-                }
-                let data = try messageData(from: message)
-                guard let event = try decodeEvent(data) else {
-                    continue
+                    throw transportError(error, task: task)
                 }
 
-                if isReadyEvent(event) {
-                    isReady = true
-                    finishPendingReadyContinuations()
-                }
-
-                if isTerminalEvent?(event) == true {
-                    hasTerminated = true
-                }
-
-                continuation?.yield(event)
+                guard let current = socket, current.task === task else { return }
+                guard let event = try decodeEvent(messageData(from: message)) else { continue }
+                if isReadyEvent(event) { socket?.markReady() }
+                if isTerminalEvent?(event) == true { hasTerminated = true }
+                current.events.yield(event)
             }
-
-            resetAfterReceiveLoop()
-        } catch is CancellationError {
-            resetAfterReceiveLoop()
-            finishPendingReadyContinuations(with: notConnectedError)
         } catch {
-            if isDisconnecting || hasTerminated {
-                logger.debug("\(self.providerName, privacy: .public) receive loop ended during disconnect: \(String(describing: error), privacy: .public)")
-                resetAfterReceiveLoop()
-                finishPendingReadyContinuations(with: notConnectedError)
-                return
+            guard socket?.task === task else { return }
+            if error is CancellationError || hasTerminated {
+                close(task, code: .normalClosure)
+            } else {
+                logger.error("\(self.providerName, privacy: .public) receive loop failed: \(String(describing: error), privacy: .public)")
+                close(task, code: .goingAway, error: error)
             }
-
-            logger.error("\(self.providerName, privacy: .public) receive loop failed: \(String(describing: error), privacy: .public)")
-            failConnection(with: error)
         }
     }
 
-    private func resetAfterReceiveLoop() {
-        pingTask?.cancel()
-        pingTask = nil
-        continuation?.finish()
-        continuation = nil
-        webSocketTask = nil
-        isReady = false
-        isDisconnecting = false
-    }
-
-    private func handlePingFailure(_ error: Error, task: URLSessionWebSocketTask) {
-        guard webSocketTask === task, !isDisconnecting else { return }
-
-        logger.error("\(self.providerName, privacy: .public) websocket ping failed: \(String(describing: error), privacy: .public)")
-        failConnection(with: transportError(error, task: task))
-    }
-
-    private func failConnection(with error: Error) {
-        pingTask?.cancel()
-        pingTask = nil
-
-        let task = webSocketTask
-        webSocketTask = nil
-        isReady = false
-        isDisconnecting = false
-
-        continuation?.finish(throwing: error)
-        continuation = nil
-        task?.cancel(with: .goingAway, reason: nil)
-        finishPendingReadyContinuations(with: error)
-    }
-
-    private nonisolated static func sendPing(on task: URLSessionWebSocketTask) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            let oneShotContinuation = OneShotContinuation(continuation)
-            task.sendPing { error in
-                if let error {
-                    oneShotContinuation.resume(throwing: error)
-                } else {
-                    oneShotContinuation.resume()
-                }
+    private func ping(_ task: URLSessionWebSocketTask, every interval: Duration) async {
+        do {
+            while !Task.isCancelled {
+                try await Task.sleep(for: interval)
+                try Task.checkCancellation()
+                let (pong, reply) = AsyncThrowingStream<Void, Error>.makeStream()
+                task.sendPing { reply.finish(throwing: $0) }
+                for try await _ in pong {}
             }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard socket?.task === task else { return }
+            logger.error("\(self.providerName, privacy: .public) websocket ping failed: \(String(describing: error), privacy: .public)")
+            close(task, code: .goingAway, error: transportError(error, task: task))
         }
     }
 
@@ -290,19 +208,6 @@ actor RealtimeWebSocketConnection<Event: Sendable> {
             return Data(string.utf8)
         @unknown default:
             throw invalidMessageError("Unsupported websocket message type")
-        }
-    }
-
-    private func finishPendingReadyContinuations(with error: Error? = nil) {
-        let continuations = pendingReadyContinuations
-        pendingReadyContinuations.removeAll(keepingCapacity: false)
-
-        for continuation in continuations {
-            if let error {
-                continuation.resume(throwing: error)
-            } else {
-                continuation.resume()
-            }
         }
     }
 
@@ -331,21 +236,5 @@ actor RealtimeWebSocketConnection<Event: Sendable> {
         components.query = nil
         components.fragment = nil
         return components.string ?? "unknown"
-    }
-}
-
-private final class OneShotContinuation: Sendable {
-    private let continuation: Mutex<CheckedContinuation<Void, Error>?>
-
-    init(_ continuation: CheckedContinuation<Void, Error>) {
-        self.continuation = Mutex(continuation)
-    }
-
-    func resume() {
-        continuation.withLock { $0.take() }?.resume()
-    }
-
-    func resume(throwing error: Error) {
-        continuation.withLock { $0.take() }?.resume(throwing: error)
     }
 }

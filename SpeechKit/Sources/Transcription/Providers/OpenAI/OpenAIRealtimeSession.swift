@@ -21,29 +21,21 @@ public actor OpenAIRealtimeSession {
             relay: configuration.access.relay,
             decodeEvent: OpenAIRealtimeAPI.decodeEvent(from:),
             isReadyEvent: { event in
-                if case .sessionUpdated = event {
-                    return true
-                }
+                if case .sessionUpdated = event { return true }
                 return false
             },
             alreadyConnectedError: OpenAIRealtimeSessionError.alreadyConnected,
             notConnectedError: OpenAIRealtimeSessionError.notConnected,
-            invalidMessageError: { OpenAIRealtimeSessionError.invalidMessage($0) }
+            invalidMessageError: OpenAIRealtimeSessionError.invalidMessage
         )
     }
 
     public func connect(languageCode: String? = nil) async throws -> AsyncThrowingStream<OpenAIRealtimeEvent, Error> {
-        let request = try makeWebSocketRequest()
-        let stream = try await connection.connect(request: request)
+        let stream = try await connection.connect(
+            request: makeWebSocketRequest(),
+            initialMessage: makeSessionUpdateMessage(languageCode: languageCode)
+        )
         sentChunkCount = 0
-
-        do {
-            try await connection.send(makeSessionUpdateMessage(languageCode: languageCode))
-        } catch {
-            await connection.disconnect(code: .goingAway)
-            throw error
-        }
-
         return stream
     }
 
@@ -57,7 +49,7 @@ public actor OpenAIRealtimeSession {
         try await waitUntilReady()
 
         let payload = OpenAIRealtimeAPI.AppendAudioPayload(audio: audioData.base64EncodedString())
-        try await connection.send(try encodeMessage(payload))
+        try await connection.send(connection.encodeMessage(payload))
         sentChunkCount += 1
 
         if sentChunkCount == 1 {
@@ -69,7 +61,7 @@ public actor OpenAIRealtimeSession {
         try await waitUntilReady()
 
         let payload = OpenAIRealtimeAPI.CommitAudioPayload()
-        try await connection.send(try encodeMessage(payload))
+        try await connection.send(connection.encodeMessage(payload))
         logger.info("Requested OpenAI realtime commit after \(self.sentChunkCount, privacy: .public) chunks")
     }
 
@@ -99,15 +91,7 @@ public actor OpenAIRealtimeSession {
             configuration: configuration,
             languageCode: languageCode
         )
-        return try encodeMessage(payload)
-    }
-
-    private func encodeMessage<T: Encodable>(_ payload: T) throws -> String {
-        let data = try JSONEncoder().encode(payload)
-        guard let string = String(data: data, encoding: .utf8) else {
-            throw OpenAIRealtimeSessionError.invalidMessage("Encoded payload was not valid UTF-8")
-        }
-        return string
+        return try connection.encodeMessage(payload)
     }
 }
 

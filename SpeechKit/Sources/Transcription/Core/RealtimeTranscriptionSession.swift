@@ -14,6 +14,16 @@ public protocol RealtimeTranscriptionSession: Sendable {
     func disconnect() async
 }
 
+func distinctBaseLanguageCodes(from hints: [String]) -> [String] {
+    var seen: Set<String> = []
+    return hints.compactMap { hint in
+        let trimmed = hint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let code = (Locale.Language(identifier: trimmed).languageCode?.identifier ?? trimmed).lowercased()
+        return seen.insert(code).inserted ? code : nil
+    }
+}
+
 extension AsyncThrowingStream where Element: Sendable, Failure == Error {
     func realtimeTranscriptionEvents(
         _ transform: @escaping @Sendable (Element) -> [RealtimeTranscriptionEvent]
@@ -48,12 +58,18 @@ public actor ProgressiveRealtimeTranscriptionSession: RealtimeTranscriptionSessi
     public nonisolated let sampleRate: Int
     private let provider: any ProgressiveTranscriptionProvider
     private let request: ProgressiveTranscriptionRequest
-    private var upload: ProgressiveTranscriptionSession?
-    private var continuation: AsyncThrowingStream<RealtimeTranscriptionEvent, Error>.Continuation?
-    private var finishTask: Task<Void, Never>?
-    private var lastUploadedBodyByteCount: Int64?
-    private var hasConnected = false
-    private var isDisconnected = false
+    private var state = State.idle
+
+    private enum State {
+        case idle
+        case claimed
+        case connected(
+            ProgressiveTranscriptionSession,
+            AsyncThrowingStream<RealtimeTranscriptionEvent, Error>.Continuation,
+            finish: Task<Void, Never>?
+        )
+        case disconnected(uploadedBytes: Int64?)
+    }
 
     public init(provider: any ProgressiveTranscriptionProvider, request: ProgressiveTranscriptionRequest) {
         self.provider = provider
@@ -63,73 +79,74 @@ public actor ProgressiveRealtimeTranscriptionSession: RealtimeTranscriptionSessi
 
     public var uploadedBodyByteCount: Int64? {
         get async {
-            if let upload { return await upload.uploadedBodyByteCount }
-            return lastUploadedBodyByteCount
+            switch state {
+            case .idle, .claimed: nil
+            case .connected(let upload, _, _): upload.uploadedBodyByteCount
+            case .disconnected(let bytes): bytes
+            }
         }
     }
 
     public nonisolated var finalizationTimeout: Duration { .seconds(8) }
 
     public func connectTranscription() async throws -> AsyncThrowingStream<RealtimeTranscriptionEvent, Error> {
-        guard !isDisconnected else { throw CancellationError() }
-        guard !hasConnected else { throw ProgressiveTranscriptionError.alreadyFinished }
-        hasConnected = true
+        if case .disconnected = state { throw CancellationError() }
+        guard case .idle = state else { throw ProgressiveTranscriptionError.alreadyFinished }
+        state = .claimed
         let session = try await provider.startProgressiveTranscription(request)
-        guard !isDisconnected, !Task.isCancelled else {
+        guard case .claimed = state, !Task.isCancelled else {
             await session.cancel()
             throw CancellationError()
         }
-        upload = session
         let events = AsyncThrowingStream<RealtimeTranscriptionEvent, Error>.makeStream(
             bufferingPolicy: .bufferingOldest(2)
         )
-        continuation = events.continuation
+        state = .connected(session, events.continuation, finish: nil)
         return events.stream
     }
 
     public func sendAudioChunk(_ audioData: Data) async throws {
-        guard let upload, !isDisconnected else { throw CancellationError() }
+        guard case .connected(let upload, let events, _) = state else { throw CancellationError() }
         do {
             try await upload.appendAudio(audioData)
         } catch {
-            fail(error)
+            events.finish(throwing: error)
             throw error
         }
     }
 
     public func requestCommit() throws {
-        guard let upload, !isDisconnected else { throw CancellationError() }
-        guard finishTask == nil else { throw ProgressiveTranscriptionError.alreadyFinished }
-        finishTask = Task { [weak self] in
-            do {
-                let result = try await upload.finish()
-                await self?.complete(result)
-            } catch {
-                await self?.fail(error)
-            }
+        guard case .connected(let upload, let events, let finish) = state else { throw CancellationError() }
+        guard finish == nil else { throw ProgressiveTranscriptionError.alreadyFinished }
+        let task = Task { [weak self] in
+            let result = await Result { try await upload.finish() }
+            await self?.complete(result)
         }
+        state = .connected(upload, events, finish: task)
     }
 
     public func disconnect() async {
-        isDisconnected = true
-        finishTask?.cancel()
-        finishTask = nil
-        let session = upload
-        if let session { lastUploadedBodyByteCount = await session.uploadedBodyByteCount }
-        upload = nil
-        continuation?.finish()
-        continuation = nil
-        await session?.cancel()
+        switch state {
+        case .idle, .claimed:
+            state = .disconnected(uploadedBytes: nil)
+        case .connected(let upload, let events, let finish):
+            state = .disconnected(uploadedBytes: upload.uploadedBodyByteCount)
+            events.finish()
+            finish?.cancel()
+            await upload.cancel()
+        case .disconnected:
+            return
+        }
     }
 
-    private func complete(_ result: TranscriptionResult) {
-        guard !isDisconnected else { return }
-        continuation?.yield(.committedTranscript(result.text))
-        continuation?.yield(.finalizationCompleted)
-    }
-
-    private func fail(_ error: any Error) {
-        guard !isDisconnected else { return }
-        continuation?.finish(throwing: error)
+    private func complete(_ result: Result<TranscriptionResult, Error>) {
+        guard case .connected(_, let events, _) = state else { return }
+        switch result {
+        case .success(let transcript):
+            events.yield(.committedTranscript(transcript.text))
+            events.yield(.finalizationCompleted)
+        case .failure(let error):
+            events.finish(throwing: error)
+        }
     }
 }

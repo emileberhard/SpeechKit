@@ -361,7 +361,7 @@ import Testing
         let oldest = try await TestSupport.capture(store: roomy, plan: plan)
         let newest = try await TestSupport.capture(store: roomy, plan: plan)
         let oldestBytes = try #require(oldest.originalByteCount)
-        let newestBytes = try #require(newest.originalByteCount)
+        try #require(newest.originalByteCount != nil)
         try #require(oldestBytes > 8_192)
         let uploaded = try await roomy.publishPending()
         #expect(uploaded.heldCaptureCount == 1)

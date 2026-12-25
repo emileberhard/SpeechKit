@@ -174,7 +174,9 @@ struct RealtimeTranscriptionSessionTests {
         let events = try await session.connectTranscription()
         try await session.sendAudioChunk(Data([0, 0]))
         try await session.requestCommit()
+        await #expect(throws: ProgressiveTranscriptionError.alreadyFinished) { try await session.requestCommit() }
 
+        await session.disconnect()
         await session.disconnect()
 
         var received: [RealtimeTranscriptionEvent] = []

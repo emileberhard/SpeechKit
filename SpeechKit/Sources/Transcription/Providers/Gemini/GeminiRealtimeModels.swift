@@ -85,35 +85,14 @@ enum GeminiRealtimeAPI {
         let setup: Setup
     }
 
-    struct ActivityStartPayload: Encodable {
-        struct ActivityStart: Encodable {}
-        struct RealtimeInput: Encodable {
-            let activityStart = ActivityStart()
-        }
-
-        let realtimeInput = RealtimeInput()
+    enum Input: Encodable {
+        case activityStart
+        case audio(data: Data, mimeType: String)
+        case activityEnd
     }
 
-    struct ActivityEndPayload: Encodable {
-        struct ActivityEnd: Encodable {}
-        struct RealtimeInput: Encodable {
-            let activityEnd = ActivityEnd()
-        }
-
-        let realtimeInput = RealtimeInput()
-    }
-
-    struct AudioPayload: Encodable {
-        struct RealtimeInput: Encodable {
-            struct Audio: Encodable {
-                let data: String
-                let mimeType: String
-            }
-
-            let audio: Audio
-        }
-
-        let realtimeInput: RealtimeInput
+    struct InputPayload: Encodable {
+        let realtimeInput: Input
     }
 
     struct ResponseEnvelope: Decodable {
@@ -151,17 +130,6 @@ enum GeminiRealtimeAPI {
                     languageCodes: GeminiTranscribeAPI.languageCodes(from: hints),
                     customVocabulary: configuration.customVocabulary,
                     mode: configuration.mode.liveValue
-                )
-            )
-        )
-    }
-
-    static func audioPayload(_ data: Data, sampleRate: Int) -> AudioPayload {
-        AudioPayload(
-            realtimeInput: .init(
-                audio: .init(
-                    data: data.base64EncodedString(),
-                    mimeType: "audio/pcm;rate=\(sampleRate)"
                 )
             )
         )

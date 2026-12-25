@@ -34,7 +34,7 @@ public struct AssemblyAIRealtimeSessionConfiguration: Sendable {
         self.access = access
         self.modelID = modelID
         self.keyterms = try Self.validatedKeyterms(keyterms)
-        self.languageHints = Self.normalizedLanguageHints(languageHints)
+        self.languageHints = distinctBaseLanguageCodes(from: languageHints)
         self.prompt = prompt?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         self.mode = mode
         self.sampleRate = sampleRate
@@ -53,18 +53,6 @@ public struct AssemblyAIRealtimeSessionConfiguration: Sendable {
             throw SpeechKitError.invalidConfiguration("AssemblyAI realtime keyterm exceeds 50 characters")
         }
         return normalized
-    }
-
-    private static func normalizedLanguageHints(_ hints: [String]) -> [String] {
-        var seen: Set<String> = []
-        return hints.compactMap { hint in
-            let trimmed = hint.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return nil }
-
-            let code = Locale.Language(identifier: trimmed).languageCode?.identifier ?? trimmed
-            let normalized = code.lowercased()
-            return seen.insert(normalized).inserted ? normalized : nil
-        }
     }
 }
 

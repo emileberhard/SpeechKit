@@ -66,9 +66,9 @@ struct GeminiRealtimeTests {
             configuration: try GeminiRealtimeSessionConfiguration(access: .testRouter())
         )
 
-        let start = try await session.makeActivityStartMessage()
+        let start = try await session.makeInputMessage(.activityStart)
         let audio = try await session.makeAudioMessage(Data([0x01, 0x02]))
-        let end = try await session.makeActivityEndMessage()
+        let end = try await session.makeInputMessage(.activityEnd)
 
         #expect(start == #"{"realtimeInput":{"activityStart":{}}}"#)
         #expect(end == #"{"realtimeInput":{"activityEnd":{}}}"#)

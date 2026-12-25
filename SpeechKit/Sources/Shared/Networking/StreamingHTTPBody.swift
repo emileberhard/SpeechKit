@@ -5,12 +5,11 @@ import Synchronization
 /// operations and callbacks stay on one dedicated run loop, never an audio
 /// callback or Swift's cooperative executor.
 final class StreamingHTTPBody: NSObject, StreamDelegate, @unchecked Sendable {
-    private enum DrainAction { case cancelled, finished, write }
+    private enum Phase { case accepting, finishing, cancelled }
     private struct State {
         var chunks: [Data] = []
         var bufferedBytes = 0
-        var isFinishing = false
-        var isCancelled = false
+        var phase = Phase.accepting
         var hasStarted = false
         var runLoop: CFRunLoop?
     }
@@ -39,9 +38,17 @@ final class StreamingHTTPBody: NSObject, StreamDelegate, @unchecked Sendable {
     }
 
     func append(_ data: Data) throws {
+        try enqueue(data, then: .accepting)
+    }
+
+    func finish(suffix: Data) throws {
+        try enqueue(suffix, then: .finishing)
+    }
+
+    private func enqueue(_ data: Data, then phase: Phase) throws {
         let runLoop = try state.withLock { state -> CFRunLoop? in
-            guard !state.isCancelled else { throw CancellationError() }
-            guard !state.isFinishing else { throw ProgressiveTranscriptionError.alreadyFinished }
+            guard state.phase != .cancelled else { throw CancellationError() }
+            guard state.phase == .accepting else { throw ProgressiveTranscriptionError.alreadyFinished }
             guard data.count <= capacity - state.bufferedBytes else {
                 throw ProgressiveTranscriptionError.bufferOverflow
             }
@@ -49,21 +56,7 @@ final class StreamingHTTPBody: NSObject, StreamDelegate, @unchecked Sendable {
                 state.chunks.append(data)
                 state.bufferedBytes += data.count
             }
-            return state.runLoop
-        }
-        wake(runLoop)
-    }
-
-    func finish(suffix: Data) throws {
-        let runLoop = try state.withLock { state -> CFRunLoop? in
-            guard !state.isCancelled else { throw CancellationError() }
-            guard !state.isFinishing else { throw ProgressiveTranscriptionError.alreadyFinished }
-            guard suffix.count <= capacity - state.bufferedBytes else {
-                throw ProgressiveTranscriptionError.bufferOverflow
-            }
-            state.chunks.append(suffix)
-            state.bufferedBytes += suffix.count
-            state.isFinishing = true
+            state.phase = phase
             return state.runLoop
         }
         wake(runLoop)
@@ -71,7 +64,7 @@ final class StreamingHTTPBody: NSObject, StreamDelegate, @unchecked Sendable {
 
     func cancel() {
         let runLoop = state.withLock { state in
-            state.isCancelled = true
+            state.phase = .cancelled
             state.chunks.removeAll()
             return state.runLoop
         }
@@ -129,23 +122,22 @@ final class StreamingHTTPBody: NSObject, StreamDelegate, @unchecked Sendable {
     private func drain() {
         guard !isClosed else { return }
         while true {
-            let action = state.withLock { state -> DrainAction in
-                if state.isCancelled { return .cancelled }
-                if pendingOffset == pending.count {
+            let phase = state.withLock { state in
+                if state.phase != .cancelled, pendingOffset == pending.count {
                     pending = state.chunks.isEmpty ? Data() : state.chunks.removeFirst()
                     pendingOffset = 0
                 }
-                return pending.isEmpty && state.isFinishing ? .finished : .write
+                return state.phase
             }
-            switch action {
+            switch phase {
             case .cancelled:
                 close()
                 return
-            case .finished:
+            case .finishing where pending.isEmpty:
                 onClose()
                 close()
                 return
-            case .write:
+            case .accepting, .finishing:
                 break
             }
             guard pendingOffset < pending.count, output.hasSpaceAvailable else { return }
