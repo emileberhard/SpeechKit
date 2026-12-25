@@ -31,17 +31,11 @@ public actor OpenAIRealtimeSession {
     }
 
     public func connect(languageCode: String? = nil) async throws -> AsyncThrowingStream<OpenAIRealtimeEvent, Error> {
-        let request = try makeWebSocketRequest()
-        let stream = try await connection.connect(request: request)
+        let stream = try await connection.connect(
+            request: makeWebSocketRequest(),
+            initialMessage: makeSessionUpdateMessage(languageCode: languageCode)
+        )
         sentChunkCount = 0
-
-        do {
-            try await connection.send(makeSessionUpdateMessage(languageCode: languageCode))
-        } catch {
-            await connection.disconnect(code: .goingAway)
-            throw error
-        }
-
         return stream
     }
 

@@ -34,18 +34,12 @@ public actor GeminiRealtimeSession {
     }
 
     public func connect(languageCode: String? = nil) async throws -> AsyncThrowingStream<GeminiRealtimeEvent, Error> {
-        let request = try makeWebSocketRequest()
-        let stream = try await connection.connect(request: request)
+        let stream = try await connection.connect(
+            request: makeWebSocketRequest(),
+            initialMessage: makeSetupMessage(languageCode: languageCode)
+        )
         hasStartedActivity = false
         sentChunkCount = 0
-
-        do {
-            try await connection.send(makeSetupMessage(languageCode: languageCode))
-        } catch {
-            await connection.disconnect(code: .goingAway)
-            throw error
-        }
-
         return stream
     }
 

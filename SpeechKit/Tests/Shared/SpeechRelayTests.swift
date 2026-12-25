@@ -179,10 +179,10 @@ struct SpeechRelayTests {
         func reconnect(
             _ connection: isolated RealtimeWebSocketConnection<Data>,
             to request: URLRequest
-        ) throws -> AsyncThrowingStream<Data, Error> {
-            _ = try connection.connect(request: request)
+        ) async throws -> AsyncThrowingStream<Data, Error> {
+            _ = try await connection.connect(request: request)
             connection.disconnect()
-            return try connection.connect(request: request)
+            return try await connection.connect(request: request, initialMessage: "setup")
         }
 
         let server = try OneShotWebSocketServer { request in

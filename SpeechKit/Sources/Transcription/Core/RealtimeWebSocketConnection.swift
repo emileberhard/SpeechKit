@@ -1,6 +1,5 @@
 import Foundation
 import OSLog
-import Synchronization
 
 actor RealtimeWebSocketConnection<Event: Sendable> {
     typealias EventDecoder = @Sendable (Data) throws -> Event?
@@ -65,7 +64,7 @@ actor RealtimeWebSocketConnection<Event: Sendable> {
         self.pingInterval = pingInterval
     }
 
-    func connect(request: URLRequest) throws -> AsyncThrowingStream<Event, Error> {
+    func connect(request: URLRequest, initialMessage: String? = nil) async throws -> AsyncThrowingStream<Event, Error> {
         guard socket == nil else { throw alreadyConnectedError }
 
         let task = session.webSocketTask(with: request)
@@ -86,6 +85,14 @@ actor RealtimeWebSocketConnection<Event: Sendable> {
         )
         task.resume()
         logger.info("Connecting \(self.providerName, privacy: .public) session to \(Self.logDescription(for: request.url), privacy: .public)")
+        if let initialMessage {
+            do {
+                try await send(initialMessage)
+            } catch {
+                close(task, code: .goingAway)
+                throw error
+            }
+        }
         return stream
     }
 
@@ -180,13 +187,9 @@ actor RealtimeWebSocketConnection<Event: Sendable> {
             while !Task.isCancelled {
                 try await Task.sleep(for: interval)
                 try Task.checkCancellation()
-                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                    let pending = Mutex<CheckedContinuation<Void, Error>?>(continuation)
-                    task.sendPing { error in
-                        guard let pong = pending.withLock({ $0.take() }) else { return }
-                        if let error { pong.resume(throwing: error) } else { pong.resume() }
-                    }
-                }
+                let (pong, reply) = AsyncThrowingStream<Void, Error>.makeStream()
+                task.sendPing { reply.finish(throwing: $0) }
+                for try await _ in pong {}
             }
         } catch is CancellationError {
             return
