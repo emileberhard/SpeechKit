@@ -7,7 +7,7 @@ struct AssemblyAIRealtimeTests {
         let configuration = try AssemblyAIRealtimeSessionConfiguration(
             access: .testRouter(),
             keyterms: [" SpeechKit ", "Stockholm", ""],
-            languageHints: ["sv-SE", "en"],
+            languageHints: [" sv-SE ", "en", "sv", " "],
             prompt: "Personal dictation.",
             mode: .maximumAccuracy
         )

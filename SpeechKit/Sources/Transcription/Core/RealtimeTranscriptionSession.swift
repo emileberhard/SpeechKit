@@ -14,6 +14,16 @@ public protocol RealtimeTranscriptionSession: Sendable {
     func disconnect() async
 }
 
+func distinctBaseLanguageCodes(from hints: [String]) -> [String] {
+    var seen: Set<String> = []
+    return hints.compactMap { hint in
+        let trimmed = hint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let code = (Locale.Language(identifier: trimmed).languageCode?.identifier ?? trimmed).lowercased()
+        return seen.insert(code).inserted ? code : nil
+    }
+}
+
 extension AsyncThrowingStream where Element: Sendable, Failure == Error {
     func realtimeTranscriptionEvents(
         _ transform: @escaping @Sendable (Element) -> [RealtimeTranscriptionEvent]

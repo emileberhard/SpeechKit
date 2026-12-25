@@ -60,7 +60,7 @@ public struct ElevenLabsRealtimeSessionConfiguration: Sendable {
         self.access = access
         self.modelID = modelID
         self.keyterms = validatedKeyterms
-        self.languageHints = Self.normalizedLanguageHints(languageHints)
+        self.languageHints = distinctBaseLanguageCodes(from: languageHints)
         self.sampleRate = sampleRate
         self.includeTimestamps = includeTimestamps
         self.commitStrategy = commitStrategy
@@ -89,18 +89,6 @@ public struct ElevenLabsRealtimeSessionConfiguration: Sendable {
         }
 
         return normalized
-    }
-
-    private static func normalizedLanguageHints(_ hints: [String]) -> [String] {
-        var seen: Set<String> = []
-        return hints.compactMap { hint in
-            let trimmed = hint.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return nil }
-
-            let code = Locale.Language(identifier: trimmed).languageCode?.identifier ?? trimmed
-            let normalized = code.lowercased()
-            return seen.insert(normalized).inserted ? normalized : nil
-        }
     }
 }
 

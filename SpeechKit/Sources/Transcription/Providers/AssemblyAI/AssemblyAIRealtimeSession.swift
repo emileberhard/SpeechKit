@@ -99,7 +99,8 @@ public actor AssemblyAIRealtimeSession {
             URLQueryItem(name: "mode", value: configuration.mode.rawValue),
         ]
 
-        let languageCodes = normalizedLanguageCodes(override: languageCode)
+        let override = languageCode.map { distinctBaseLanguageCodes(from: [$0]) } ?? []
+        let languageCodes = override.isEmpty ? configuration.languageHints : override
         if !languageCodes.isEmpty {
             queryItems.append(URLQueryItem(name: "language_codes", value: try connection.encodeMessage(languageCodes)))
         }
@@ -124,13 +125,6 @@ public actor AssemblyAIRealtimeSession {
 
     func makeTerminationMessage() throws -> String {
         try connection.encodeMessage(AssemblyAIRealtimeAPI.terminate)
-    }
-
-    private func normalizedLanguageCodes(override: String?) -> [String] {
-        guard let override else { return configuration.languageHints }
-        let trimmed = override.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return configuration.languageHints }
-        return [Locale.Language(identifier: trimmed).languageCode?.identifier.lowercased() ?? trimmed.lowercased()]
     }
 }
 
