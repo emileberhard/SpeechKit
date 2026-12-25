@@ -7,18 +7,10 @@ public final class RealtimeDictation: Sendable {
     private let transcription: Task<String, any Error>
 
     public init(session: any RealtimeTranscriptionSession) {
-        let (signals, signal) = AsyncStream<RealtimeDictationSignal>.makeStream()
-        let bytesPerSecond = session.sampleRate * MemoryLayout<Int16>.size
-        let input = RealtimeDictationInput(
-            bytesPerSecond: bytesPerSecond,
-            maximumPendingByteCount: RealtimeDictationInput.maximumPendingSeconds * bytesPerSecond,
-            signal: signal
-        )
+        let run = RealtimeDictationRun(session: session)
         sampleRate = session.sampleRate
-        self.input = input
-        transcription = Task {
-            try await RealtimeDictationRun(session: session, input: input, signal: signal).transcribe(signals)
-        }
+        input = run.input
+        transcription = Task { try await run.transcribe() }
     }
 
     deinit {
@@ -78,14 +70,8 @@ extension RealtimeDictationError: LocalizedError {
 
 enum RealtimeDictationSignal: Sendable {
     case event(RealtimeTranscriptionEvent)
-    case eventsEnded
-    case connectFailed(any Error)
-    case sessionFailed(any Error)
-    case commitFailed(any Error)
-    case inputRejected(any Error)
     case finishRequested(audioByteCount: Int, unprocessedByteCount: Int)
     case audioDelivered
-    case timedOut
 }
 
 final class RealtimeDictationInput: Sendable {
@@ -95,20 +81,25 @@ final class RealtimeDictationInput: Sendable {
 
     private struct State {
         var phase = Phase.recording
-        var pendingByteCount = 0
         var appendedByteCount = 0
         var dequeuedByteCount = 0
         var firstDequeueAt: ContinuousClock.Instant?
+
+        var pendingByteCount: Int { appendedByteCount - dequeuedByteCount }
     }
 
     let audio: AsyncStream<Data>
     private let audioContinuation: AsyncStream<Data>.Continuation
-    private let signal: AsyncStream<RealtimeDictationSignal>.Continuation
+    private let signal: AsyncThrowingStream<RealtimeDictationSignal, Error>.Continuation
     private let bytesPerSecond: Int
     private let maximumPendingByteCount: Int
     private let state = Mutex(State())
 
-    init(bytesPerSecond: Int, maximumPendingByteCount: Int, signal: AsyncStream<RealtimeDictationSignal>.Continuation) {
+    init(
+        bytesPerSecond: Int,
+        maximumPendingByteCount: Int,
+        signal: AsyncThrowingStream<RealtimeDictationSignal, Error>.Continuation
+    ) {
         (audio, audioContinuation) = AsyncStream<Data>.makeStream()
         self.bytesPerSecond = bytesPerSecond
         self.maximumPendingByteCount = maximumPendingByteCount
@@ -135,14 +126,13 @@ final class RealtimeDictationInput: Sendable {
                 state.phase = .stopped
                 return RealtimeDictationError.audioBufferOverflow
             }
-            state.pendingByteCount += pcm16.count
             state.appendedByteCount += pcm16.count
             audioContinuation.yield(pcm16)
             return nil
         }
         if let rejection {
             audioContinuation.finish()
-            signal.yield(.inputRejected(rejection))
+            signal.finish(throwing: rejection)
         }
     }
 
@@ -165,7 +155,6 @@ final class RealtimeDictationInput: Sendable {
     func didDequeue(_ byteCount: Int) {
         let now = ContinuousClock.now
         state.withLock { state in
-            state.pendingByteCount -= byteCount
             state.dequeuedByteCount += byteCount
             if state.firstDequeueAt == nil { state.firstDequeueAt = now }
         }
@@ -183,86 +172,69 @@ final class RealtimeDictationInput: Sendable {
     }
 }
 
-final class RealtimeDictationRun: Sendable {
-    private enum Connection { case connecting, connected, failed, tornDown }
+private final class RealtimeDictationRun: Sendable {
+    private enum Connection { case active, failed, tornDown }
 
+    let input: RealtimeDictationInput
     private let session: any RealtimeTranscriptionSession
-    private let input: RealtimeDictationInput
-    private let signal: AsyncStream<RealtimeDictationSignal>.Continuation
-    private let connection = Mutex(Connection.connecting)
+    private let signals: AsyncThrowingStream<RealtimeDictationSignal, Error>
+    private let signal: AsyncThrowingStream<RealtimeDictationSignal, Error>.Continuation
+    private let connection = Mutex(Connection.active)
 
-    init(
-        session: any RealtimeTranscriptionSession,
-        input: RealtimeDictationInput,
-        signal: AsyncStream<RealtimeDictationSignal>.Continuation
-    ) {
+    init(session: any RealtimeTranscriptionSession) {
         self.session = session
-        self.input = input
-        self.signal = signal
+        (signals, signal) = AsyncThrowingStream.makeStream()
+        let bytesPerSecond = session.sampleRate * MemoryLayout<Int16>.size
+        input = RealtimeDictationInput(
+            bytesPerSecond: bytesPerSecond,
+            maximumPendingByteCount: RealtimeDictationInput.maximumPendingSeconds * bytesPerSecond,
+            signal: signal
+        )
     }
 
-    func transcribe(_ signals: AsyncStream<RealtimeDictationSignal>) async throws -> String {
+    func transcribe() async throws -> String {
         let streaming = Task { await connectAndStream() }
-        let outcome = await withTaskGroup(of: Void.self, returning: Result<String, any Error>.self) { group in
-            let outcome: Result<String, any Error>
-            do {
-                outcome = .success(try await follow(signals, group: &group))
-            } catch {
-                outcome = .failure(Task.isCancelled ? CancellationError() : error)
+        return try await withThrowingTaskGroup(of: Void.self) { group in
+            defer {
+                group.cancelAll()
+                streaming.cancel()
+                await tearDown()
             }
-            group.cancelAll()
-            streaming.cancel()
-            await tearDown()
-            return outcome
+            do {
+                return try await follow(group: &group)
+            } catch {
+                try Task.checkCancellation()
+                throw error
+            }
         }
-        return try outcome.get()
     }
 
-    private func follow(
-        _ signals: AsyncStream<RealtimeDictationSignal>,
-        group: inout TaskGroup<Void>
-    ) async throws -> String {
+    private func follow(group: inout ThrowingTaskGroup<Void, Error>) async throws -> String {
         var transcript = RealtimeTranscript()
-        var finalizationCount = 0
-        var finalizationCountAtCommit: Int?
-        for await received in signals {
+        var awaitingFinalization = false
+        for try await received in signals {
             switch received {
             case .event(.committedTranscript(let text)):
                 transcript.append(text)
             case .event(.finalizationCompleted):
-                finalizationCount += 1
-                if let finalizationCountAtCommit, finalizationCount > finalizationCountAtCommit {
-                    return transcript.text ?? ""
-                }
-            case .eventsEnded:
-                throw RealtimeDictationError.streamEnded
-            case .connectFailed(let error):
-                throw RealtimeDictationError.connectionFailed(error)
-            case .sessionFailed(let error):
-                throw RealtimeDictationError.streamFailed(error)
-            case .commitFailed(let error):
-                throw RealtimeDictationError.commitFailed(error)
-            case .inputRejected(let error):
-                throw error
+                if awaitingFinalization { return transcript.text ?? "" }
             case .finishRequested(let audioByteCount, let unprocessedByteCount):
                 guard audioByteCount > 0 else { return "" }
                 let unprocessedAudio = Duration.seconds(unprocessedByteCount / MemoryLayout<Int16>.size) / session.sampleRate
                 let timeout = session.finalizationTimeout + unprocessedAudio
                 group.addTask { [signal] in
                     guard (try? await Task.sleep(for: timeout)) != nil else { return }
-                    signal.yield(.timedOut)
+                    signal.finish(throwing: RealtimeDictationError.finalizationTimedOut)
                 }
             case .audioDelivered:
-                finalizationCountAtCommit = finalizationCount
+                awaitingFinalization = true
                 group.addTask { [session, signal] in
                     do {
                         try await session.requestCommit()
                     } catch {
-                        signal.yield(.commitFailed(error))
+                        signal.finish(throwing: RealtimeDictationError.commitFailed(error))
                     }
                 }
-            case .timedOut:
-                throw RealtimeDictationError.finalizationTimedOut
             }
         }
         throw CancellationError()
@@ -275,17 +247,12 @@ final class RealtimeDictationRun: Sendable {
             events = try await session.connectTranscription()
         } catch {
             connection.withLock { connection in
-                if connection == .connecting { connection = .failed }
+                if connection == .active { connection = .failed }
             }
-            signal.yield(.connectFailed(error))
+            signal.finish(throwing: RealtimeDictationError.connectionFailed(error))
             return
         }
-        let isTornDown = connection.withLock { connection in
-            guard connection == .connecting else { return true }
-            connection = .connected
-            return false
-        }
-        guard !isTornDown else {
+        guard connection.withLock({ $0 == .active }) else {
             await session.disconnect()
             return
         }
@@ -300,9 +267,9 @@ final class RealtimeDictationRun: Sendable {
             for try await event in events {
                 signal.yield(.event(event))
             }
-            signal.yield(.eventsEnded)
+            signal.finish(throwing: RealtimeDictationError.streamEnded)
         } catch {
-            signal.yield(.sessionFailed(error))
+            signal.finish(throwing: RealtimeDictationError.streamFailed(error))
         }
     }
 
@@ -312,7 +279,7 @@ final class RealtimeDictationRun: Sendable {
             do {
                 try await session.sendAudioChunk(chunk)
             } catch {
-                signal.yield(.sessionFailed(error))
+                signal.finish(throwing: RealtimeDictationError.streamFailed(error))
                 return
             }
         }
