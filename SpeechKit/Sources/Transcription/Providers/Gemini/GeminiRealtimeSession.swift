@@ -24,14 +24,12 @@ public actor GeminiRealtimeSession {
             relay: configuration.access.relay,
             decodeEvent: GeminiRealtimeAPI.decodeEvent(from:),
             isReadyEvent: { event in
-                if case .setupComplete = event {
-                    return true
-                }
+                if case .setupComplete = event { return true }
                 return false
             },
             alreadyConnectedError: GeminiRealtimeSessionError.alreadyConnected,
             notConnectedError: GeminiRealtimeSessionError.notConnected,
-            invalidMessageError: { GeminiRealtimeSessionError.invalidMessage($0) }
+            invalidMessageError: GeminiRealtimeSessionError.invalidMessage
         )
     }
 
@@ -60,15 +58,11 @@ public actor GeminiRealtimeSession {
 
         try await waitUntilReady()
         if !hasStartedActivity {
-            try await connection.send(try encodeMessage(GeminiRealtimeAPI.ActivityStartPayload()))
+            try await connection.send(makeInputMessage(.activityStart))
             hasStartedActivity = true
         }
 
-        try await connection.send(
-            try encodeMessage(
-                GeminiRealtimeAPI.audioPayload(audioData, sampleRate: configuration.sampleRate)
-            )
-        )
+        try await connection.send(makeAudioMessage(audioData))
         sentChunkCount += 1
 
         if sentChunkCount == 1 {
@@ -80,7 +74,7 @@ public actor GeminiRealtimeSession {
         try await waitUntilReady()
         guard hasStartedActivity else { return }
 
-        try await connection.send(try encodeMessage(GeminiRealtimeAPI.ActivityEndPayload()))
+        try await connection.send(makeInputMessage(.activityEnd))
         hasStartedActivity = false
         logger.info("Ended Gemini realtime activity after \(self.sentChunkCount, privacy: .public) chunks")
     }
@@ -96,7 +90,7 @@ public actor GeminiRealtimeSession {
     }
 
     func makeSetupMessage(languageCode: String?) throws -> String {
-        try encodeMessage(
+        try connection.encodeMessage(
             GeminiRealtimeAPI.setupPayload(
                 configuration: configuration,
                 languageCode: languageCode
@@ -105,23 +99,11 @@ public actor GeminiRealtimeSession {
     }
 
     func makeAudioMessage(_ data: Data) throws -> String {
-        try encodeMessage(GeminiRealtimeAPI.audioPayload(data, sampleRate: configuration.sampleRate))
+        try makeInputMessage(.audio(data: data, mimeType: "audio/pcm;rate=\(sampleRate)"))
     }
 
-    func makeActivityStartMessage() throws -> String {
-        try encodeMessage(GeminiRealtimeAPI.ActivityStartPayload())
-    }
-
-    func makeActivityEndMessage() throws -> String {
-        try encodeMessage(GeminiRealtimeAPI.ActivityEndPayload())
-    }
-
-    private func encodeMessage<T: Encodable>(_ payload: T) throws -> String {
-        let data = try JSONEncoder().encode(payload)
-        guard let string = String(data: data, encoding: .utf8) else {
-            throw GeminiRealtimeSessionError.invalidMessage("Encoded payload was not valid UTF-8")
-        }
-        return string
+    func makeInputMessage(_ input: GeminiRealtimeAPI.Input) throws -> String {
+        try connection.encodeMessage(GeminiRealtimeAPI.InputPayload(realtimeInput: input))
     }
 }
 

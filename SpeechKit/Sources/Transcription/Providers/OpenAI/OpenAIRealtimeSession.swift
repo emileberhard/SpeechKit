@@ -21,14 +21,12 @@ public actor OpenAIRealtimeSession {
             relay: configuration.access.relay,
             decodeEvent: OpenAIRealtimeAPI.decodeEvent(from:),
             isReadyEvent: { event in
-                if case .sessionUpdated = event {
-                    return true
-                }
+                if case .sessionUpdated = event { return true }
                 return false
             },
             alreadyConnectedError: OpenAIRealtimeSessionError.alreadyConnected,
             notConnectedError: OpenAIRealtimeSessionError.notConnected,
-            invalidMessageError: { OpenAIRealtimeSessionError.invalidMessage($0) }
+            invalidMessageError: OpenAIRealtimeSessionError.invalidMessage
         )
     }
 
@@ -57,7 +55,7 @@ public actor OpenAIRealtimeSession {
         try await waitUntilReady()
 
         let payload = OpenAIRealtimeAPI.AppendAudioPayload(audio: audioData.base64EncodedString())
-        try await connection.send(try encodeMessage(payload))
+        try await connection.send(connection.encodeMessage(payload))
         sentChunkCount += 1
 
         if sentChunkCount == 1 {
@@ -69,7 +67,7 @@ public actor OpenAIRealtimeSession {
         try await waitUntilReady()
 
         let payload = OpenAIRealtimeAPI.CommitAudioPayload()
-        try await connection.send(try encodeMessage(payload))
+        try await connection.send(connection.encodeMessage(payload))
         logger.info("Requested OpenAI realtime commit after \(self.sentChunkCount, privacy: .public) chunks")
     }
 
@@ -99,15 +97,7 @@ public actor OpenAIRealtimeSession {
             configuration: configuration,
             languageCode: languageCode
         )
-        return try encodeMessage(payload)
-    }
-
-    private func encodeMessage<T: Encodable>(_ payload: T) throws -> String {
-        let data = try JSONEncoder().encode(payload)
-        guard let string = String(data: data, encoding: .utf8) else {
-            throw OpenAIRealtimeSessionError.invalidMessage("Encoded payload was not valid UTF-8")
-        }
-        return string
+        return try connection.encodeMessage(payload)
     }
 }
 

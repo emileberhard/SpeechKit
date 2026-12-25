@@ -31,7 +31,7 @@ public actor AssemblyAIRealtimeSession {
             },
             alreadyConnectedError: AssemblyAIRealtimeSessionError.alreadyConnected,
             notConnectedError: AssemblyAIRealtimeSessionError.notConnected,
-            invalidMessageError: { AssemblyAIRealtimeSessionError.invalidMessage($0) },
+            invalidMessageError: AssemblyAIRealtimeSessionError.invalidMessage,
             pingInterval: nil
         )
     }
@@ -65,15 +65,15 @@ public actor AssemblyAIRealtimeSession {
         try await waitUntilReady()
         guard !hasCommitted else { throw AssemblyAIRealtimeSessionError.alreadyCommitted }
         hasCommitted = true
-        try await connection.send(try encodeMessage(AssemblyAIRealtimeAPI.forceEndpoint))
-        try await connection.send(try encodeMessage(AssemblyAIRealtimeAPI.terminate))
+        try await connection.send(makeCommitMessage())
+        try await connection.send(makeTerminationMessage())
         logger.info("Ended AssemblyAI realtime session after \(self.sentChunkCount, privacy: .public) chunks")
     }
 
     public func disconnect(code: URLSessionWebSocketTask.CloseCode = .normalClosure) async {
         if code == .normalClosure, !hasCommitted, await connection.isReady {
             do {
-                try await connection.send(try encodeMessage(AssemblyAIRealtimeAPI.terminate))
+                try await connection.send(makeTerminationMessage())
                 let terminated = try await connection.waitUntilTerminal(timeout: .seconds(5))
                 if !terminated {
                     logger.warning("Timed out waiting for AssemblyAI realtime termination")
@@ -101,10 +101,10 @@ public actor AssemblyAIRealtimeSession {
 
         let languageCodes = normalizedLanguageCodes(override: languageCode)
         if !languageCodes.isEmpty {
-            queryItems.append(URLQueryItem(name: "language_codes", value: try jsonArray(languageCodes)))
+            queryItems.append(URLQueryItem(name: "language_codes", value: try connection.encodeMessage(languageCodes)))
         }
         if !configuration.keyterms.isEmpty {
-            queryItems.append(URLQueryItem(name: "keyterms_prompt", value: try jsonArray(configuration.keyterms)))
+            queryItems.append(URLQueryItem(name: "keyterms_prompt", value: try connection.encodeMessage(configuration.keyterms)))
         }
         if let prompt = configuration.prompt {
             queryItems.append(URLQueryItem(name: "prompt", value: prompt))
@@ -119,11 +119,11 @@ public actor AssemblyAIRealtimeSession {
     }
 
     func makeCommitMessage() throws -> String {
-        try encodeMessage(AssemblyAIRealtimeAPI.forceEndpoint)
+        try connection.encodeMessage(AssemblyAIRealtimeAPI.forceEndpoint)
     }
 
     func makeTerminationMessage() throws -> String {
-        try encodeMessage(AssemblyAIRealtimeAPI.terminate)
+        try connection.encodeMessage(AssemblyAIRealtimeAPI.terminate)
     }
 
     private func normalizedLanguageCodes(override: String?) -> [String] {
@@ -131,22 +131,6 @@ public actor AssemblyAIRealtimeSession {
         let trimmed = override.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return configuration.languageHints }
         return [Locale.Language(identifier: trimmed).languageCode?.identifier.lowercased() ?? trimmed.lowercased()]
-    }
-
-    private func jsonArray(_ values: [String]) throws -> String {
-        let data = try JSONEncoder().encode(values)
-        guard let string = String(data: data, encoding: .utf8) else {
-            throw AssemblyAIRealtimeSessionError.invalidMessage("Query array was not valid UTF-8")
-        }
-        return string
-    }
-
-    private func encodeMessage<T: Encodable>(_ payload: T) throws -> String {
-        let data = try JSONEncoder().encode(payload)
-        guard let string = String(data: data, encoding: .utf8) else {
-            throw AssemblyAIRealtimeSessionError.invalidMessage("Encoded payload was not valid UTF-8")
-        }
-        return string
     }
 }
 

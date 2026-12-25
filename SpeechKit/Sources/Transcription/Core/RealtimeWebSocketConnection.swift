@@ -97,6 +97,14 @@ actor RealtimeWebSocketConnection<Event: Sendable> {
         }
     }
 
+    nonisolated func encodeMessage(_ payload: some Encodable) throws -> String {
+        let data = try JSONEncoder().encode(payload)
+        guard let message = String(data: data, encoding: .utf8) else {
+            throw invalidMessageError("Encoded payload was not valid UTF-8")
+        }
+        return message
+    }
+
     func send(_ message: String) async throws {
         try await send(.string(message))
     }
