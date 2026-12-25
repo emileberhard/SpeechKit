@@ -53,7 +53,7 @@ public actor AssemblyAIRealtimeSession {
         guard !hasCommitted else { throw AssemblyAIRealtimeSessionError.alreadyCommitted }
 
         try await waitUntilReady()
-        try await connection.send(audioData)
+        try await connection.send(.data(audioData))
         sentChunkCount += 1
         if sentChunkCount == 1 {
             logger.info("Sent first AssemblyAI realtime audio chunk (\(audioData.count, privacy: .public) bytes)")
