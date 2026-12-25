@@ -183,6 +183,9 @@ public actor DictationLibraryStore {
     }
 
     deinit {
+        for observer in observers.values { observer.finish() }
+        for observer in outcomeObservers.values { observer.finish() }
+        for observer in recentObservers.values { observer.finish() }
         retryTask?.task.cancel()
         networkTask?.cancel()
         earlyTask?.cancel()

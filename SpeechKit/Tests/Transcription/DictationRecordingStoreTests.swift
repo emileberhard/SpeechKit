@@ -194,6 +194,25 @@ struct DictationRecordingStoreTests {
         #expect(try await relaxed.recordings().map(\.id) == [secondFinished.id, finished.id])
     }
 
+    @Test func closingOneCopyDoesNotExposeAnotherWriterWithTheSameID() async throws {
+        let directory = Self.makeDirectory()
+        defer { Self.remove(directory) }
+        let original: DictationRecordingStore<String> = try Self.store(directory.appending(path: "original"))
+        let recovery: DictationRecordingStore<String> = try Self.store(directory.appending(path: "recovery"))
+        let first = try await original.startRecording(owner: "test", sampleRate: 48_000)
+        let second = try await recovery.startRecording(id: first.id, owner: "test", sampleRate: 16_000)
+        first.append(Data([1, 0]))
+        _ = try await first.finish()
+
+        #expect(try await original.recordings().map(\.id) == [first.id])
+        #expect(try await recovery.recordings().isEmpty)
+        #expect(try Self.recordingFolders(in: directory.appending(path: "recovery")) == [second.id])
+        second.append(Data([2, 0]))
+        let saved = try await second.finish()
+        let audio = try await saved.transcriptionAudio(maximumByteCount: 1_024)
+        #expect(try Self.decode(audio).samples == [2])
+    }
+
     @Test func foldersWithoutAudioAreDeletedAndForeignItemsKept() async throws {
         let directory = Self.makeDirectory()
         defer { Self.remove(directory) }

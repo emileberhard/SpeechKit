@@ -4,6 +4,15 @@ import Testing
 @testable import DictationLibrary
 
 @Suite struct PublicationScheduleTests {
+    @Test func releasingTheStoreEndsItsEventStreams() async throws {
+        let directory = try TestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outcomes = try await TestSupport.store(directory, cloud: FakeCloud()).publicationOutcomes()
+        try await TestSupport.bounded(2) {
+            for await _ in outcomes {}
+        }
+    }
+
     @Test func delaysDoubleFromTwoSecondsAndCapAtFiveMinutes() {
         let steady = PublicationSchedule(sleep: { _ in }, jitter: { 1 }, networkPaths: { AsyncStream { $0.finish() } })
         #expect((0..<9).map(steady.delay(attempt:)) == [2, 4, 8, 16, 32, 64, 128, 256, 300].map(Duration.seconds))

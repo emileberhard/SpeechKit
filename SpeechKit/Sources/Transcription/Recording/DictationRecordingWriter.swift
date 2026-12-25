@@ -25,8 +25,8 @@ public final class DictationRecordingWriter<Owner: Codable & Sendable>: Sendable
         in storeDirectory: URL
     ) throws -> DictationRecordingWriter<Owner> {
         let encodedManifest = try DictationRecordingFormat.encode(manifest)
-        let folder = DictationRecordingFormat.folder(for: manifest.id, in: storeDirectory)
-        OpenDictationRecordings.insert(manifest.id)
+        let folder = DictationRecordingFormat.folder(for: manifest.id, in: storeDirectory.resolvingSymlinksInPath())
+        OpenDictationRecordings.insert(folder)
         let descriptor: Int32
         do {
             try RecordingFileSystem.createProtectedDirectory(folder)
@@ -46,7 +46,7 @@ public final class DictationRecordingWriter<Owner: Codable & Sendable>: Sendable
             }
         } catch {
             try? FileManager.default.removeItem(at: folder)
-            OpenDictationRecordings.remove(manifest.id)
+            OpenDictationRecordings.remove(folder)
             throw error
         }
         return DictationRecordingWriter(manifest: manifest, folder: folder, descriptor: descriptor)
@@ -70,7 +70,7 @@ public final class DictationRecordingWriter<Owner: Codable & Sendable>: Sendable
         }
         if let descriptor {
             Darwin.close(descriptor)
-            OpenDictationRecordings.remove(manifest.id)
+            OpenDictationRecordings.remove(folder)
         }
     }
 
@@ -115,7 +115,7 @@ public final class DictationRecordingWriter<Owner: Codable & Sendable>: Sendable
         }
         defer {
             Darwin.close(descriptor)
-            OpenDictationRecordings.remove(manifest.id)
+            OpenDictationRecordings.remove(folder)
         }
         try RecordingFileSystem.sync(descriptor)
         let audioURL = folder.appending(path: DictationRecordingFormat.audioFileName)
@@ -160,7 +160,7 @@ public final class DictationRecordingWriter<Owner: Codable & Sendable>: Sendable
             }
         }
         Darwin.close(descriptor)
-        defer { OpenDictationRecordings.remove(manifest.id) }
+        defer { OpenDictationRecordings.remove(folder) }
         try RecordingFileSystem.remove(folder)
     }
 }
