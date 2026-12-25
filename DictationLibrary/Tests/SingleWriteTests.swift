@@ -81,6 +81,43 @@ import Testing
         #expect(await cloud.createCount == 3)
     }
 
+    @Test(arguments: [false, true])
+    func textDoesNotWaitForSlowOrFailingAudio(failing: Bool) async throws {
+        let directory = try TestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cloud = FakeCloud(profile: TestSupport.profile)
+        let sleeper = ManualSleeper()
+        let schedule = PublicationSchedule(sleep: { try await sleeper.sleep($0) }, jitter: { 1 }, networkPaths: { AsyncStream { _ in } })
+        let store = try TestSupport.store(directory, cloud: cloud, chunkBytes: DictationLibrarySchema.chunkBytes, schedule: schedule, resultWindow: Self.window, textWindow: .milliseconds(200))
+        _ = try await store.refresh()
+        var captures: [DictationCapture] = []
+        var texts: [DictationResultVersion] = []
+        for index in 0..<2 {
+            let writer = try await TestSupport.recording(store)
+            captures.append(try await writer.finish())
+            texts.append(TestSupport.result(for: writer, text: "text \(index)", delivery: .selected))
+        }
+        let chunks = captures.map { DictationLibrarySchema.chunkName($0.id, index: 0) }
+        for chunk in chunks {
+            if failing { await cloud.failCreate(named: chunk, with: CKError(.networkFailure)) } else { await cloud.holdCreate(named: chunk) }
+        }
+        for text in texts { try await store.addResult(text) }
+        try await TestSupport.eventually {
+            sleeper.releaseAll()
+            return await Set(cloud.createdNames()) == Set(texts.map { DictationLibrarySchema.resultName($0.id) })
+        }
+
+        for chunk in chunks { await cloud.failCreate(named: chunk, with: nil) }
+        await cloud.releaseCreate()
+        try await TestSupport.eventually {
+            sleeper.releaseAll()
+            await cloud.releaseCreate()
+            return try await store.status().pendingCaptureCount == 0
+        }
+        #expect(await cloud.createdNames().count == 6)
+        #expect(await Set(cloud.createdNames()) == Self.names(captures[0], [texts[0]]).union(Self.names(captures[1], [texts[1]])))
+    }
+
     @Test func aRefusedBatchFallsBackToSingleRecords() async throws {
         let directory = try TestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

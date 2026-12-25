@@ -172,8 +172,8 @@ enum TestSupport {
         return url
     }
 
-    static func store(_ directory: URL, cloud: any LibraryCloud, capacity: Int64 = 256 * 1_024 * 1_024, chunkBytes: Int = 16 * 1_024, schedule: PublicationSchedule? = nil, resultWindow: Duration = .zero) throws -> DictationLibraryStore {
-        try DictationLibraryStore(directory: directory, source: "test", capacityBytes: capacity, cloud: cloud, chunkBytes: chunkBytes, schedule: schedule, resultWindow: resultWindow)
+    static func store(_ directory: URL, cloud: any LibraryCloud, capacity: Int64 = 256 * 1_024 * 1_024, chunkBytes: Int = 16 * 1_024, schedule: PublicationSchedule? = nil, resultWindow: Duration = .zero, textWindow: Duration = .seconds(5)) throws -> DictationLibraryStore {
+        try DictationLibraryStore(directory: directory, source: "test", capacityBytes: capacity, cloud: cloud, chunkBytes: chunkBytes, schedule: schedule, resultWindow: resultWindow, textWindow: textWindow)
     }
 
     static func archive(_ directory: URL, cloud: FakeCloud, capacity: Int64 = 256 * 1_024 * 1_024) throws -> DictationArchive {

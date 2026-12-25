@@ -306,7 +306,8 @@ separate local directory per container. The library never chooses a container.
   capture belongs to the confirmed session and has recoverable audio (journal
   samples or a sealed original); it does not wait for another capture's upload,
   and a pass retries it first. When the original is at most 1 MiB and sealed
-  within 2 s, text, audio and capture go in one atomic CloudKit write. Every
+  within 2 s, text, audio and capture go in one atomic CloudKit write; if that
+  takes over 5 s or fails, the text goes alone. Every
   other result keeps chunks, capture, results order. Receipts are merged into the capture's
   durable set when each send completes, and a record in flight is never sent
   twice. Call `publishPending()` after sealing and on lifecycle recovery as

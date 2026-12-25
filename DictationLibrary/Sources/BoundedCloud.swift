@@ -21,6 +21,10 @@ struct BoundedCloud: LibraryCloud {
     }
 
     private func bounded<T: Sendable>(_ limit: Duration = limit(), _ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await Self.bounded(limit, sleep: sleep, expired: DictationLibraryError.cloudFailure(domain: NSURLErrorDomain, code: NSURLErrorTimedOut), operation)
+    }
+
+    static func bounded<T: Sendable>(_ limit: Duration, sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }, expired: any Error, _ operation: @escaping @Sendable () async throws -> T) async throws -> T {
         let (answers, answer) = AsyncThrowingStream<T, any Error>.makeStream()
         let call = Task {
             do {
@@ -30,7 +34,7 @@ struct BoundedCloud: LibraryCloud {
         }
         let deadline = Task {
             try await sleep(limit)
-            answer.finish(throwing: DictationLibraryError.cloudFailure(domain: NSURLErrorDomain, code: NSURLErrorTimedOut))
+            answer.finish(throwing: expired)
             call.cancel()
         }
         defer { deadline.cancel() }

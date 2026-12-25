@@ -88,7 +88,9 @@ credentials, personal configuration, raw provider output or recordings.
   A refused batch is resent record by record in that order. Only a `.selected`,
   nonempty, non-failure result of a capture stamped for the confirmed session
   with recoverable audio may precede its capture, sent alone when the original
-  is unsealed after 2 s, over 1 MiB or already uploading without it; never send
+  is unsealed after 2 s, over 1 MiB or already uploading without it, or when the
+  audio took over 5 s or failed (later texts then go alone until audio is fast
+  again); never send
   an unfiltered parent, an unmarked result or text without recoverable audio
   early. A pass waits at most 10 s for the first result of a fresh, small,
   uninterrupted capture. After a successful send,

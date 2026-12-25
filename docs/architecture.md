@@ -378,6 +378,9 @@ the change feed may return a batch in any order, which readers already accept.
 - Originals up to 1 MiB, more than a minute of speech, go with their text. A
   larger original would delay the text, so its selected text still goes first
   in its own write.
+- On a weak network even a small original is slow. After 5 s the shared write is
+  abandoned and the text goes alone, and texts keep going alone until audio is
+  fast again. After a failed audio write the retry sends the text first.
 - A result saved while its capture is sealing waits up to 2 s for the seal; a
   pass waits up to 10 s after sealing for the first result of a fresh, small,
   uninterrupted capture, then sends the audio without it.
