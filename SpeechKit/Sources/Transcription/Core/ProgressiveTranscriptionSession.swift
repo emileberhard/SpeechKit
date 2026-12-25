@@ -31,7 +31,7 @@ public struct ProgressiveTranscriptionRequest: Sendable {
 /// fails the whole request without dropping audio. Keep a separate recovery
 /// recording if the application supports retries.
 public actor ProgressiveTranscriptionSession {
-    private enum Phase { case acceptingAudio, finishing, finished, cancelled }
+    private enum Phase { case acceptingAudio, committed, cancelled }
     public nonisolated let sampleRate: Int
     private let upload: StreamingHTTPUpload
     private let maximumAudioBytes: Int
@@ -69,7 +69,7 @@ public actor ProgressiveTranscriptionSession {
         self.upload.start()
     }
 
-    var uploadedBodyByteCount: Int64 { upload.uploadedBodyByteCount }
+    nonisolated var uploadedBodyByteCount: Int64 { upload.uploadedBodyByteCount }
 
     deinit { upload.cancel() }
 
@@ -93,11 +93,8 @@ public actor ProgressiveTranscriptionSession {
     public func finish() async throws -> TranscriptionResult {
         guard phase != .cancelled else { throw CancellationError() }
         guard phase == .acceptingAudio else { throw ProgressiveTranscriptionError.alreadyFinished }
-        phase = .finishing
-        defer {
-            if phase != .cancelled { phase = .finished }
-            upload.cancel()
-        }
+        phase = .committed
+        defer { upload.cancel() }
         try Task.checkCancellation()
         guard audioBytes > 0 else { throw SpeechKitError.invalidRequest("PCM audio is empty") }
         try upload.finish()
