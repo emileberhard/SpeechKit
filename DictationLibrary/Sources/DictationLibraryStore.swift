@@ -463,8 +463,8 @@ public actor DictationLibraryStore {
             try validateAccountSession(lease)
             return confirmed ? (Self.stamp(lease), nil) : (nil, lease.accountIdentifier)
         case .expected(let account):
-            guard let session, confirmed else { return (nil, account) }
-            return session.accountIdentifier == account ? (Self.stamp(session), nil) : (nil, nil)
+            guard let session, confirmed, session.accountIdentifier == account else { return (nil, account) }
+            return (Self.stamp(session), nil)
         case .unverified:
             return (nil, nil)
         }
