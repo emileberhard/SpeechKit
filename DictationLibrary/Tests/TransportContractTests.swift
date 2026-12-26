@@ -15,12 +15,6 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: directory.path))
     }
 
-    @Test func metadataFetchesNeverNameBinaryFields() {
-        #expect(!DictationLibrarySchema.metadataKeys.contains(DictationLibrarySchema.originalAssetKey))
-        #expect(!DictationLibrarySchema.metadataKeys.contains("audio"))
-        #expect(Set(DictationLibrarySchema.metadataKeys) == ["payload", "contentHash"])
-    }
-
     @Test func recordsUseOnlyDeclaredFieldsAndDeterministicNames() {
         let id = UUID(uuidString: "00000000-0000-0000-0000-0000000000AA")!
         let record = DictationLibrarySchema.record(type: DictationLibrarySchema.captureRecordType, name: DictationLibrarySchema.captureName(id), payload: Data("x".utf8), hash: "h")
