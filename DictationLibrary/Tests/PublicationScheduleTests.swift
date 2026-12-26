@@ -7,9 +7,19 @@ import Testing
     @Test func releasingTheStoreEndsItsEventStreams() async throws {
         let directory = try TestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let outcomes = try await TestSupport.store(directory, cloud: FakeCloud()).publicationOutcomes()
+        let outcomes: AsyncStream<DictationPublicationOutcome>
+        let accounts: AsyncStream<DictationAccountSession?>
+        let recent: AsyncStream<Void>
+        do {
+            let store = try TestSupport.store(directory, cloud: FakeCloud())
+            outcomes = await store.publicationOutcomes()
+            accounts = await store.accountEvents()
+            recent = await store.recentEvents()
+        }
         try await TestSupport.bounded(2) {
-            for await _ in outcomes {}
+            for await _ in outcomes { Issue.record("Unexpected publication") }
+            for await _ in accounts {}
+            for await _ in recent {}
         }
     }
 
@@ -64,6 +74,7 @@ import Testing
         let secondCapture = try await writer.finish()
 
         await cloud.failCreates(CKError(.networkFailure))
+        _ = try await sleeper.waitForRequests(3)
         sleeper.releaseAll()
         let afterServerWait = try #require(await outcomes.next())
         #expect(afterServerWait.trigger == .retry)
@@ -89,7 +100,7 @@ import Testing
         let settled = sleeper.requests.count
         await cloud.failCreates(CKError(.networkFailure))
         let next = try await TestSupport.capture(store: store, plan: plan, seconds: 0.2)
-        await #expect(throws: DictationLibraryError.self) { try await store.publishPending() }
+        await #expect(throws: DictationLibraryError.cloudFailure(domain: CKErrorDomain, code: CKError.networkFailure.rawValue)) { try await store.publishPending() }
         #expect(try #require(await outcomes.next()).nextAttempt == .seconds(2))
         #expect(try await sleeper.waitForRequests(settled + 1).count == settled + 1)
         await cloud.failCreates(nil)

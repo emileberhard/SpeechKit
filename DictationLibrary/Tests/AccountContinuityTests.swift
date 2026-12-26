@@ -105,7 +105,7 @@ import Testing
         let sending = try await TestSupport.capture(store: store, plan: earlyPlan)
         await cloud.holdCreate(named: DictationLibrarySchema.chunkName(sending.id, index: 0))
         let pass = Task { try await store.publishPending() }
-        await cloud.waitUntilCreateHeld()
+        try await cloud.waitUntilCreateHeld()
         await store.accountStatusDidChange()
         await cloud.releaseCreate()
         await #expect(throws: DictationLibraryError.accountChanged) { try await pass.value }

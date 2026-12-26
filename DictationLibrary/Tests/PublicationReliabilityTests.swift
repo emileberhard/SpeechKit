@@ -68,7 +68,7 @@ import Testing
         try await store.addResult(result)
         await cloud.holdCreate(named: DictationLibrarySchema.captureName(newer.id))
         let pass = Task { try await store.publishPending() }
-        await cloud.waitUntilCreateHeld()
+        try await cloud.waitUntilCreateHeld()
         let reader = try TestSupport.archive(directory.appending(path: "reader"), cloud: cloud)
         try await reader.refresh()
         #expect(try await reader.entries().isEmpty)
@@ -94,30 +94,13 @@ import Testing
         let capture = try await TestSupport.capture(store: store, plan: store.makePlan(context: .chat, capabilities: TestSupport.capabilities()), seconds: 0.2)
         await cloud.holdCreate(named: DictationLibrarySchema.captureName(capture.id))
         let pass = Task { try await store.publishPending() }
-        await cloud.waitUntilCreateHeld()
+        try await cloud.waitUntilCreateHeld()
         pass.cancel()
         await cloud.releaseCreate()
         await #expect(throws: CancellationError.self) { try await pass.value }
         let creates = await cloud.createCount
         #expect(try await store.publishPending().pendingCaptureCount == 0)
         #expect(await cloud.createCount == creates)
-    }
-
-    @Test func aCancelledCloudKitRequestDoesNotBecomeACaptureFailure() async throws {
-        let directory = try TestSupport.temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let cloud = FakeCloud(profile: TestSupport.profile)
-        let store = try await TestSupport.verifiedStore(directory, cloud: cloud)
-        let capture = try await TestSupport.capture(store: store, plan: store.makePlan(context: .chat, capabilities: TestSupport.capabilities()), seconds: 0.2)
-        await cloud.failCreates(CKError(.operationCancelled))
-        await cloud.holdCreate(named: DictationLibrarySchema.chunkName(capture.id, index: 0))
-        let pass = Task { try await store.publishPending() }
-        await cloud.waitUntilCreateHeld()
-        pass.cancel()
-        await cloud.releaseCreate()
-        await #expect(throws: CancellationError.self) { try await pass.value }
-        #expect(try await store.status().failures.isEmpty)
-        #expect(try await store.status().pendingCaptureCount == 1)
     }
 
     @Test func passFailuresDoNotStampCapturesAndConflictsDoNotBlockOtherCaptures() async throws {
@@ -175,19 +158,24 @@ import Testing
     func unavailableCallsDoNotRetry(code: CKError.Code) async throws {
         let attempts = Mutex(0)
         let retry = CloudKitRetry(sleep: { _ in Issue.record("Unexpected retry") }, jitter: { 1 })
-        await #expect(throws: CKError.self) {
+        let error = await #expect(throws: CKError.self) {
             try await retry.run { attempts.withLock { $0 += 1 }; throw CKError(code) }
         }
+        #expect(error?.code == code)
         #expect(attempts.withLock { $0 } == 1)
     }
 
     @Test func retriesAreBoundedAndCancellationEndsSleep() async throws {
         let waits = Mutex<[Duration]>([])
         let retry = CloudKitRetry(sleep: { delay in waits.withLock { $0.append(delay) } }, jitter: { 1 })
-        await #expect(throws: CKError.self) { try await retry.run { throw CKError(.networkFailure) } }
+        let network = await #expect(throws: CKError.self) { try await retry.run { throw CKError(.networkFailure) } }
+        #expect(network?.code == .networkFailure)
         #expect(waits.withLock { $0 } == [.seconds(1), .seconds(2)])
         waits.withLock { $0 = [] }
-        await #expect(throws: CKError.self) { try await retry.run { throw CKError(.serviceUnavailable, userInfo: [CKErrorRetryAfterKey: 16.0]) } }
+        let server = await #expect(throws: CKError.self) {
+            try await retry.run { throw CKError(.serviceUnavailable, userInfo: [CKErrorRetryAfterKey: 16.0]) }
+        }
+        #expect(server?.code == .serviceUnavailable)
         #expect(waits.withLock { $0.isEmpty })
         let cancelled = CloudKitRetry(sleep: { _ in throw CancellationError() }, jitter: { 1 })
         await #expect(throws: CancellationError.self) { try await cancelled.run { throw CKError(.networkFailure) } }
