@@ -166,6 +166,9 @@ credentials, personal configuration, raw provider output or recordings.
   storage, retries) happens without a host control. The only user decisions
   are the profile's `archiveEnabled`, Transcribe Again and restoring after an
   intentional iCloud deletion; add no API that asks for another.
+- Check provider request fields on the request intercepted from the public
+  adapter. When testing audio reclamation, require the entry to survive before
+  checking that its original is gone.
 - Tests use Swift Testing and synthetic inputs. Default tests stay offline;
   optional paid suites use environment-provided router or relay access. Audio
   fixtures and diagnostics are local and ignored. Do not publish transcripts.

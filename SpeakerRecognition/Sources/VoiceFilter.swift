@@ -77,10 +77,6 @@ nonisolated enum VoiceFilter {
         return Set(labels.map(\.speaker)).subtracting(dropped)
     }
 
-    static func text(of phrases: [SpeakerPhrase]) -> String {
-        text(of: phrases, keeping: Set(phrases.map(\.speaker)))
-    }
-
     static func text(of phrases: [SpeakerPhrase], keeping speakers: Set<Int>) -> String {
         phrases.filter { speakers.contains($0.speaker) }
             .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }

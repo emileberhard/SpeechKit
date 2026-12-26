@@ -1,4 +1,3 @@
-import Accelerate
 import AVFAudio
 import Foundation
 
@@ -455,19 +454,6 @@ private extension StreamingSpeechPlayer {
             playbackAnalyzer.analyze(samples: $0, sampleRate: sampleRate)
         }
         await playbackVisualizationHandler(visualization)
-    }
-}
-
-enum SpeechPlaybackLevelMeter {
-    static func normalizedLevel(samples: UnsafeBufferPointer<Float>) -> Float {
-        guard let baseAddress = samples.baseAddress, !samples.isEmpty else { return 0 }
-
-        var rms: Float = 0
-        var peak: Float = 0
-        vDSP_rmsqv(baseAddress, 1, &rms, vDSP_Length(samples.count))
-        vDSP_maxmgv(baseAddress, 1, &peak, vDSP_Length(samples.count))
-
-        return min(1, (rms * 0.7 + peak * 0.3) * 2.5)
     }
 }
 

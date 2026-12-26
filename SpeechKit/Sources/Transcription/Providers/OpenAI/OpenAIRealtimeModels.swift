@@ -235,7 +235,7 @@ enum OpenAIRealtimeAPI {
         let audio: String
     }
 
-    static let commitEventID = "speechkit_commit"
+    private static let commitEventID = "speechkit_commit"
 
     struct CommitAudioPayload: Encodable {
         let type = "input_audio_buffer.commit"

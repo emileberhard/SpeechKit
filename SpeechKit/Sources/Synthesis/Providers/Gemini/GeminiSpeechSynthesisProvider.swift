@@ -102,22 +102,10 @@ public final class GeminiSpeechSynthesisProvider: SpeechSynthesisProvider {
 
     private let configuration: GeminiSpeechSynthesisConfiguration
     private let session: URLSession
-    private let endpointOverride: URL?
 
     public init(configuration: GeminiSpeechSynthesisConfiguration) {
         self.configuration = configuration
         self.session = SpeechKitURLSessionFactory.streamingSession(for: configuration.access)
-        self.endpointOverride = nil
-    }
-
-    init(
-        configuration: GeminiSpeechSynthesisConfiguration,
-        session: URLSession,
-        endpoint: URL? = nil
-    ) {
-        self.configuration = configuration
-        self.session = session
-        self.endpointOverride = endpoint
     }
 
     public func synthesize(
@@ -282,7 +270,7 @@ extension GeminiSpeechSynthesisProvider {
         }
     }
 
-    func makeURLRequest(
+    private func makeURLRequest(
         for request: SpeechSynthesisRequest<GeminiSpeechSynthesisOptions>
     ) throws -> URLRequest {
         var urlRequest = try configuration.access.request(upstream: try endpoint(for: request.options.model))
@@ -321,8 +309,6 @@ extension GeminiSpeechSynthesisProvider {
     }
 
     private func endpoint(for model: GeminiSpeechSynthesisModel) throws -> URL {
-        if let endpointOverride { return endpointOverride }
-
         switch configuration.transport {
         case .generateContent:
             var components = URLComponents(

@@ -26,18 +26,10 @@ public final class GeminiTranscribeProvider: TranscriptionProvider {
 
     private let configuration: GeminiTranscribeProviderConfiguration
     private let session: URLSession
-    private let endpoints: Endpoints
 
     public init(configuration: GeminiTranscribeProviderConfiguration) {
         self.configuration = configuration
         self.session = SpeechKitURLSessionFactory.batchSession(for: configuration.access)
-        self.endpoints = .production
-    }
-
-    init(configuration: GeminiTranscribeProviderConfiguration, session: URLSession) {
-        self.configuration = configuration
-        self.session = session
-        self.endpoints = .production
     }
 
     public func transcribe(_ request: TranscriptionRequest) async throws -> TranscriptionResult {
@@ -55,20 +47,14 @@ public final class GeminiTranscribeProvider: TranscriptionProvider {
 }
 
 extension GeminiTranscribeProvider {
-    struct Endpoints: Sendable {
-        let upload: URL
-        let interactions: URL
-        let files: URL
-
-        static let production = Endpoints(
-            upload: URL(string: "https://generativelanguage.googleapis.com/upload/v1beta/files")!,
-            interactions: URL(string: "https://generativelanguage.googleapis.com/v1beta/interactions")!,
-            files: URL(string: "https://generativelanguage.googleapis.com/v1beta/files/")!
-        )
+    private enum Endpoints {
+        static let upload = URL(string: "https://generativelanguage.googleapis.com/upload/v1beta/files")!
+        static let interactions = URL(string: "https://generativelanguage.googleapis.com/v1beta/interactions")!
+        static let files = URL(string: "https://generativelanguage.googleapis.com/v1beta/files/")!
     }
 
     private func upload(_ audio: TranscriptionAudio) async throws -> GeminiTranscribeAPI.UploadResponse.File {
-        var startRequest = try authenticatedRequest(url: endpoints.upload)
+        var startRequest = try authenticatedRequest(url: Endpoints.upload)
         startRequest.httpMethod = "POST"
         startRequest.setValue("resumable", forHTTPHeaderField: "X-Goog-Upload-Protocol")
         startRequest.setValue("start", forHTTPHeaderField: "X-Goog-Upload-Command")
@@ -106,7 +92,7 @@ extension GeminiTranscribeProvider {
         return transcript
     }
 
-    func makeInteractionRequest(
+    private func makeInteractionRequest(
         fileURI: String,
         request: TranscriptionRequest
     ) throws -> URLRequest {
@@ -122,7 +108,7 @@ extension GeminiTranscribeProvider {
             )
         )
 
-        var urlRequest = try authenticatedRequest(url: endpoints.interactions)
+        var urlRequest = try authenticatedRequest(url: Endpoints.interactions)
         urlRequest.httpMethod = "POST"
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         urlRequest.httpBody = try JSONEncoder().encode(body)
@@ -134,7 +120,7 @@ extension GeminiTranscribeProvider {
             throw SpeechKitError.invalidResponse
         }
 
-        var request = try authenticatedRequest(url: endpoints.files.appending(path: String(fileID)))
+        var request = try authenticatedRequest(url: Endpoints.files.appending(path: String(fileID)))
         request.httpMethod = "DELETE"
         _ = try await perform(request)
     }
@@ -142,8 +128,8 @@ extension GeminiTranscribeProvider {
     private func resumableUploadURL(from response: HTTPURLResponse) throws -> URL {
         guard let value = response.value(forHTTPHeaderField: "X-Goog-Upload-URL"),
               let url = URL(string: value),
-              url.scheme == endpoints.upload.scheme,
-              url.host == endpoints.upload.host else {
+              url.scheme == Endpoints.upload.scheme,
+              url.host == Endpoints.upload.host else {
             throw SpeechKitError.invalidResponse
         }
         return url
