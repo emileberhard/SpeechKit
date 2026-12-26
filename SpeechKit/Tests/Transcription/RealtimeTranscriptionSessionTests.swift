@@ -30,11 +30,6 @@ struct RealtimeTranscriptionSessionTests {
         ) == [.committedTranscript(""), .finalizationCompleted])
     }
 
-    @Test func geminiFinalizesEachActivity() {
-        #expect(GeminiRealtimeSession.transcriptionEvents(from: .committedTranscript("hi")) == finalized)
-        #expect(GeminiRealtimeSession.transcriptionEvents(from: .partialTranscript("h")).isEmpty)
-    }
-
     @Test func assemblyAIFinalizesOnlyOnTerminationAndKeepsEveryTurnBeforeIt() {
         let turnsThenTermination: [AssemblyAIRealtimeEvent] = [
             .committedTranscript(turnOrder: 0, text: "ended before the stop"),
@@ -46,18 +41,6 @@ struct RealtimeTranscriptionSessionTests {
         #expect(turnsThenTermination.flatMap(AssemblyAIRealtimeSession.transcriptionEvents(from:)) == [
             .committedTranscript("ended before the stop"),
             .committedTranscript("flushed by the commit"),
-            .finalizationCompleted,
-        ])
-    }
-
-    @Test func assemblyAIPauseBeforeTheStopStillFinalizesThroughTermination() {
-        let events: [AssemblyAIRealtimeEvent] = [
-            .committedTranscript(turnOrder: 0, text: "everything said"),
-            .sessionTerminated(.init(audioDurationSeconds: 4, sessionDurationSeconds: 5)),
-        ]
-
-        #expect(events.flatMap(AssemblyAIRealtimeSession.transcriptionEvents(from:)) == [
-            .committedTranscript("everything said"),
             .finalizationCompleted,
         ])
     }
@@ -119,7 +102,11 @@ struct RealtimeTranscriptionSessionTests {
         var commits = OpenAIRealtimeCommits()
         _ = try commits.receive(.speechStarted(itemID: "a"))
 
-        #expect(throws: OpenAIRealtimeSessionError.self) { try commits.receive(.commitRejected(message: "rejected")) }
+        let error = try #require(throws: OpenAIRealtimeSessionError.self) { try commits.receive(.commitRejected(message: "rejected")) }
+        guard case .server("rejected") = error else {
+            Issue.record("Expected the commit rejection, got \(error)")
+            return
+        }
     }
 
     @Test func openAIWithoutTurnDetectionFinalizesEachCommit() throws {
@@ -131,6 +118,7 @@ struct RealtimeTranscriptionSessionTests {
     @Test func relaysMappedEventsThenTheProviderFailure() async throws {
         let (source, continuation) = AsyncThrowingStream<GeminiRealtimeEvent, Error>.makeStream()
         continuation.yield(.setupComplete)
+        continuation.yield(.partialTranscript("h"))
         continuation.yield(.committedTranscript("hi"))
         continuation.finish(throwing: GeminiRealtimeSessionError.notConnected)
 
@@ -140,7 +128,7 @@ struct RealtimeTranscriptionSessionTests {
                 received.append(event)
             }
             Issue.record("Expected the provider failure")
-        } catch is GeminiRealtimeSessionError {}
+        } catch GeminiRealtimeSessionError.notConnected {}
         #expect(received == finalized)
     }
 
@@ -162,8 +150,12 @@ struct RealtimeTranscriptionSessionTests {
         let events = try await session.connectTranscription()
         try await session.requestCommit()
 
-        await #expect(throws: SpeechKitError.self) {
+        let error = try await #require(throws: SpeechKitError.self) {
             for try await _ in events {}
+        }
+        guard case .invalidRequest = error else {
+            Issue.record("Expected empty audio to be rejected, got \(error)")
+            return
         }
         await session.disconnect()
     }

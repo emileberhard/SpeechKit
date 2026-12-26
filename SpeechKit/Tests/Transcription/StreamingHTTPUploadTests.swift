@@ -14,7 +14,11 @@ struct StreamingHTTPUploadTests {
         } catch SpeechKitError.providerFailure(let message) {
             #expect(message == "status 401")
         }
-        #expect(throws: SpeechKitError.self) { try upload.append(Data([0, 0])) }
+        let error = try #require(throws: SpeechKitError.self) { try upload.append(Data([0, 0])) }
+        guard case .providerFailure("status 401") = error else {
+            Issue.record("Expected the same HTTP failure on append, got \(error)")
+            return
+        }
     }
 
     @Test func rejectsSuccessBeforeTheBodyHasClosed() async throws {

@@ -47,15 +47,16 @@ struct AssemblyAIRealtimeTests {
     }
 
     @Test func validatesAndFiltersRealtimeKeyterms() throws {
+        let access = try SpeechProviderAccess.testRouter()
         #expect(throws: SpeechKitError.self) {
             _ = try AssemblyAIRealtimeSessionConfiguration(
-                access: .testRouter(),
+                access: access,
                 keyterms: Array(repeating: "term", count: 101)
             )
         }
         #expect(throws: SpeechKitError.self) {
             _ = try AssemblyAIRealtimeSessionConfiguration(
-                access: .testRouter(),
+                access: access,
                 keyterms: [String(repeating: "x", count: 51)]
             )
         }
@@ -117,11 +118,15 @@ struct AssemblyAIRealtimeTests {
         #expect(summary.sessionDurationSeconds == 4)
     }
 
-    @Test func surfacesServerErrors() {
-        #expect(throws: AssemblyAIRealtimeSessionError.self) {
+    @Test func surfacesServerErrors() throws {
+        let error = try #require(throws: AssemblyAIRealtimeSessionError.self) {
             _ = try AssemblyAIRealtimeAPI.decodeEvent(
                 from: Data(#"{"type":"Error","error_code":3007,"error":"Audio transmission rate exceeded"}"#.utf8)
             )
+        }
+        guard case .server(3007, "Audio transmission rate exceeded") = error else {
+            Issue.record("Expected the server error, got \(error)")
+            return
         }
     }
 }
