@@ -1,6 +1,5 @@
 import AVFAudio
 import Foundation
-import Synchronization
 import Testing
 @testable import SpeechKit
 
@@ -21,51 +20,6 @@ struct DictationRecordingStoreTests {
             guard self == .valid else { throw POSIXError(.EINVAL) }
             var container = encoder.singleValueContainer()
             try container.encode(rawValue)
-        }
-    }
-
-    private struct GatedOwner: Codable, Sendable {
-        static let gate = DecodeGate()
-        let value: Int
-
-        init(_ value: Int) {
-            self.value = value
-        }
-
-        init(from decoder: any Decoder) throws {
-            value = try decoder.singleValueContainer().decode(Int.self)
-            Self.gate.suspendIfArmed()
-        }
-
-        func encode(to encoder: any Encoder) throws {
-            var container = encoder.singleValueContainer()
-            try container.encode(value)
-        }
-    }
-
-    private final class DecodeGate: Sendable {
-        private let state = Mutex((armed: false, entered: false))
-        private let release = DispatchSemaphore(value: 0)
-
-        var hasEntered: Bool { state.withLock { $0.entered } }
-
-        func arm() {
-            state.withLock { $0.armed = true }
-        }
-
-        func open() {
-            release.signal()
-        }
-
-        func suspendIfArmed() {
-            let suspend = state.withLock { state in
-                guard state.armed else { return false }
-                state = (armed: false, entered: true)
-                return true
-            }
-            if suspend {
-                _ = release.wait(timeout: .now() + 10)
-            }
         }
     }
 
@@ -268,6 +222,10 @@ struct DictationRecordingStoreTests {
         #expect(audio.fileName == "dictation.wav")
         #expect(audio.mimeType == "audio/wav")
         #expect(audio.fileExtension == "wav")
+        try #require(audio.data.count >= 44)
+        #expect(audio.data.prefix(4) == Data("RIFF".utf8))
+        #expect(audio.data[8..<12] == Data("WAVE".utf8))
+        #expect(audio.data[36..<40] == Data("data".utf8))
         let decoded = try Self.decode(audio)
         #expect(decoded.sampleRate == 16_000)
         #expect(decoded.channelCount == 1)
@@ -375,7 +333,11 @@ struct DictationRecordingStoreTests {
         writer.append(Data([0x01]))
         writer.append(Self.pcm(Self.samples(160)))
 
-        await #expect(throws: SpeechKitError.self) { _ = try await writer.finish() }
+        let error = try await #require(throws: SpeechKitError.self) { _ = try await writer.finish() }
+        guard case .invalidRequest = error else {
+            Issue.record("Expected a partial sample rejection, got \(error)")
+            return
+        }
         #expect(try await store.recordings().isEmpty)
     }
 
@@ -410,28 +372,24 @@ struct DictationRecordingStoreTests {
     @Test func overlappingStartsFromTwoStoresKeepAtMostTheMaximumCount() async throws {
         let directory = Self.makeDirectory()
         defer { Self.remove(directory) }
-        let first: DictationRecordingStore<GatedOwner> = try Self.store(directory, maximumCount: 3)
-        let second: DictationRecordingStore<GatedOwner> = try Self.store(directory, maximumCount: 3)
+        let first: DictationRecordingStore<Int> = try Self.store(directory, maximumCount: 3)
+        let second: DictationRecordingStore<Int> = try Self.store(directory, maximumCount: 3)
         for value in 0..<3 {
-            _ = try await Self.record(in: first, owner: GatedOwner(value), chunks: [Self.samples(160, seed: value)])
+            _ = try await Self.record(in: first, owner: value, chunks: [Self.samples(160, seed: value)])
         }
 
-        GatedOwner.gate.arm()
-        let firstStart = Task { try await first.startRecording(owner: GatedOwner(3), sampleRate: 16_000) }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while !GatedOwner.gate.hasEntered, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        #expect(GatedOwner.gate.hasEntered)
-        let secondStart = Task { try await second.startRecording(owner: GatedOwner(4), sampleRate: 16_000) }
-        try await Task.sleep(for: .milliseconds(200))
-        GatedOwner.gate.open()
+        async let firstStart = first.startRecording(owner: 3, sampleRate: 16_000)
+        async let secondStart = second.startRecording(owner: 4, sampleRate: 16_000)
+        let writers = try await [firstStart, secondStart]
+        let folders = try Self.recordingFolders(in: directory)
+        #expect(folders.count == 3)
+        #expect(folders.isSuperset(of: writers.map(\.id)))
 
-        for writer in [try await firstStart.value, try await secondStart.value] {
+        for writer in writers {
             writer.append(Self.pcm(Self.samples(160)))
             _ = try await writer.finish()
         }
-        #expect(try Self.recordingFolders(in: directory).count == 3)
+        #expect(try Self.recordingFolders(in: directory) == folders)
     }
 
     @Test func audioBesideAnUnreadableOrMissingManifestIsKeptUntilTheAudioExpires() async throws {

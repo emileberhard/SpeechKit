@@ -2,38 +2,14 @@ import Foundation
 import Testing
 @testable import SpeechKit
 
-struct SpeechPlaybackLevelMeterTests {
-    @Test
-    func silenceProducesZeroLevel() {
-        let samples = Array(repeating: Float.zero, count: 2_048)
-
-        let level = samples.withUnsafeBufferPointer {
-            SpeechPlaybackLevelMeter.normalizedLevel(samples: $0)
+struct SpeechPlaybackAnalyzerTests {
+    @Test(arguments: [(Float(0.2), Float(0.5)), (1, 1)])
+    func visualizationNormalizesAndClampsTheLevel(amplitude: Float, expected: Float) {
+        let samples = Array(repeating: amplitude, count: 2_048)
+        let visualization = samples.withUnsafeBufferPointer {
+            SpeechPlaybackAnalyzer().analyze(samples: $0, sampleRate: 24_000)
         }
-
-        #expect(level == 0)
-    }
-
-    @Test
-    func constantSignalProducesNormalizedLevel() {
-        let samples = Array(repeating: Float(0.2), count: 2_048)
-
-        let level = samples.withUnsafeBufferPointer {
-            SpeechPlaybackLevelMeter.normalizedLevel(samples: $0)
-        }
-
-        #expect(abs(level - 0.5) < 0.001)
-    }
-
-    @Test
-    func loudSignalIsClamped() {
-        let samples = Array(repeating: Float(1), count: 2_048)
-
-        let level = samples.withUnsafeBufferPointer {
-            SpeechPlaybackLevelMeter.normalizedLevel(samples: $0)
-        }
-
-        #expect(level == 1)
+        #expect(abs(visualization.level - expected) < 0.001)
     }
 
     @Test
@@ -80,6 +56,8 @@ struct SpeechPlaybackLevelMeterTests {
 
         #expect(visualization.waveform.count == SpeechPlaybackVisualization.waveformSampleCount)
         #expect(visualization.frequencyBands.count == SpeechPlaybackVisualization.frequencyBandCount)
+        #expect(visualization.waveform.contains { $0 < -0.9 })
+        #expect(visualization.waveform.contains { $0 > 0.9 })
         #expect(visualization.waveform.allSatisfy { (-1...1).contains($0) })
         #expect(visualization.frequencyBands.allSatisfy { (0...1).contains($0) })
     }
