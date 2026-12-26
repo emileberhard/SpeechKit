@@ -2,30 +2,12 @@ import Foundation
 import Testing
 @testable import SpeechKit
 
-struct AssemblyAIRequestTests {
-    @Test func acceptsServerSelectedCurrentModelPriority() throws {
-        let configuration = try AssemblyAIProviderConfiguration(
-            access: .testRouter(),
-            pollInterval: .milliseconds(100),
-            speechModels: ["universal-3-5-pro"]
+extension ProviderHTTPTests {
+    @Test func pinsSingleLanguageWithoutDetection() async throws {
+        let json = try await submit(
+            configuration: .init(access: routerAccess(), pollInterval: .seconds(1)),
+            request: Self.transcriptionRequest(fileExtension: "wav", languageHints: ["sv"], customVocabulary: [])
         )
-
-        #expect(configuration.speechModels == ["universal-3-5-pro"])
-        #expect(AssemblyAIProviderConfiguration.defaultSpeechModels == ["universal-3-5-pro", "universal-2"])
-    }
-
-    @Test func pinsSingleLanguageWithoutDetection() throws {
-        let request = AssemblyAIAPI.TranscriptRequest(
-            audio_url: "https://example.com/audio",
-            speech_models: ["universal-3-5-pro", "universal-2"],
-            language_code: "sv",
-            language_detection: nil,
-            language_detection_options: nil,
-            keyterms_prompt: nil
-        )
-
-        let json = try encodedJSON(request)
-
         #expect(json["speech_models"] as? [String] == ["universal-3-5-pro", "universal-2"])
         #expect(json["language_code"] as? String == "sv")
         #expect(json["language_detection"] == nil)
@@ -33,35 +15,44 @@ struct AssemblyAIRequestTests {
         #expect(json["keyterms_prompt"] == nil)
     }
 
-    @Test func detectsLanguageAmongExpectedLanguages() throws {
-        let request = AssemblyAIAPI.TranscriptRequest(
-            audio_url: "https://example.com/audio",
-            speech_models: ["universal-3-5-pro", "universal-2"],
-            language_code: nil,
-            language_detection: true,
-            language_detection_options: .init(expected_languages: ["en", "sv"]),
-            keyterms_prompt: ["SpeechKit"]
+    @Test func detectsLanguageAmongExpectedLanguages() async throws {
+        let json = try await submit(
+            configuration: .init(access: routerAccess(), pollInterval: .seconds(1), speechModels: ["universal-3-5-pro"]),
+            request: Self.transcriptionRequest(
+                fileExtension: "wav", languageHints: ["en", "sv"],
+                customVocabulary: [" Stockholm ", "", "one two three four five six seven", "Blåfluff Fantasi"]
+            )
         )
-
-        let json = try encodedJSON(request)
-
+        #expect(json["speech_models"] as? [String] == ["universal-3-5-pro"])
+        #expect(json["language_code"] == nil)
         #expect(json["language_detection"] as? Bool == true)
         let options = try #require(json["language_detection_options"] as? [String: Any])
         #expect(options["expected_languages"] as? [String] == ["en", "sv"])
-        #expect(json["keyterms_prompt"] as? [String] == ["SpeechKit"])
+        #expect(json["keyterms_prompt"] as? [String] == ["Stockholm", "Blåfluff Fantasi"])
     }
 
-    @Test func dropsKeytermsTheAPIWouldReject() {
-        let keyterms = AssemblyAITranscriptionProvider.compatibleKeyterms(
-            from: [" Stockholm ", "", "one two three four five six seven", "Blåfluff Fantasi"]
-        )
-
-        #expect(keyterms == ["Stockholm", "Blåfluff Fantasi"])
-    }
-
-    private func encodedJSON(_ request: AssemblyAIAPI.TranscriptRequest) throws -> [String: Any] {
-        let data = try JSONEncoder().encode(request)
-        return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    private func submit(configuration: AssemblyAIProviderConfiguration, request: TranscriptionRequest) async throws -> [String: Any] {
+        respond { request, _ in
+            let body = switch request.url?.path {
+            case "/vendors/assemblyai/v2/upload": #"{"upload_url":"https://files.test/audio"}"#
+            case "/vendors/assemblyai/v2/transcript": #"{"id":"abc"}"#
+            case "/vendors/assemblyai/v2/transcript/abc": #"{"status":"completed","text":"Done."}"#
+            default: throw URLError(.badURL)
+            }
+            return Self.response(for: request, body: Data(body.utf8))
+        }
+        let provider = AssemblyAITranscriptionProvider(configuration: configuration)
+        _ = try await provider.transcribe(request)
+        try #require(requests.count == 3)
+        for request in requests {
+            #expect(request.url?.host == "router.test")
+            Self.expectOnlyRouterCredential(request)
+        }
+        #expect(requests.map(\.httpMethod) == ["POST", "POST", "GET"])
+        let body = try requests[1].bodyData()
+        let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        #expect(json["audio_url"] as? String == "https://files.test/audio")
+        return json
     }
 }
 

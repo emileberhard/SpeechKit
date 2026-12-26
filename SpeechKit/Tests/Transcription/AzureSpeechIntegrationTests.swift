@@ -73,7 +73,6 @@ struct AzureSpeechIntegrationTests {
         let result = try await provider.transcribe(.init(audio: audio,
             languageHints: ["en", "sv"], customVocabulary: vocabulary))
         try assertAnchors(result.text)
-        #expect(vocabulary.count == 105)
         #expect(result.warnings.count == (length == 50 ? 2 : 3))
     }
 

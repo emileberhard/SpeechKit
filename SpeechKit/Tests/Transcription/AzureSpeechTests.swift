@@ -56,13 +56,12 @@ struct AzureSpeechTests {
     }
 
     @Test(arguments: [50, 51, 57])
-    func mai2BoundsProviderContextWithoutChangingTheCanonicalDictionary(count: Int) throws {
+    func mai2BoundsProviderContextAtFiftyTerms(count: Int) throws {
         let vocabulary = (1...count).map { "ProjectTerm\($0)" }
         let (definition, warnings) = try AzureSpeechAPI.definition(
             configuration: configuration(), request: .init(customVocabulary: vocabulary)
         )
         #expect(definition.phraseList?.phrases == Array(vocabulary.prefix(50)))
-        #expect(vocabulary.count == count)
         #expect(warnings.count == (count > 50 ? 1 : 0))
     }
 
@@ -73,7 +72,6 @@ struct AzureSpeechTests {
         let (definition, warnings) = try AzureSpeechAPI.definition(
             configuration: configuration(), request: .init(customVocabulary: vocabulary))
         #expect(definition.phraseList?.phrases == [boundary] + (0..<49).map { "ProjectTerm\($0)" })
-        #expect(vocabulary.count == 54)
         #expect(warnings.count == 2)
     }
 
@@ -120,9 +118,10 @@ struct AzureSpeechTests {
         #expect(json["profanityFilterMode"] == nil)
     }
 
-    @Test func speakerAttributionRejectsModelsWithoutWordLabels() {
+    @Test func speakerAttributionRejectsModelsWithoutWordLabels() throws {
+        let config = try configuration(model: .maiTranscribe15)
         #expect(throws: SpeechKitError.self) {
-            try AzureSpeechAPI.speakerDefinition(configuration: configuration(model: .maiTranscribe15), request: .init())
+            try AzureSpeechAPI.speakerDefinition(configuration: config, request: .init())
         }
     }
 
@@ -136,8 +135,9 @@ struct AzureSpeechTests {
     }
 
     @Test func onlyLLMSpeechAcceptsInstructions() throws {
+        let config = try configuration()
         #expect(throws: SpeechKitError.self) {
-            try AzureSpeechAPI.definition(configuration: configuration(), request: .init(instructions: "Translate"))
+            try AzureSpeechAPI.definition(configuration: config, request: .init(instructions: "Translate"))
         }
         let (definition, _) = try AzureSpeechAPI.definition(
             configuration: configuration(model: .llmSpeech), request: .init(instructions: "Use lexical format")
