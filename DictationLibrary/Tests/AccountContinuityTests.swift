@@ -37,18 +37,24 @@ import Testing
         #expect(!keys.contains("account"))
     }
 
-    @Test func anExpectedCaptureWaitsUnderAnotherAccountAndPublishesWhenItsAccountReturns() async throws {
+    @Test(arguments: [false, true])
+    func anExpectedCaptureWaitsUnderAnotherAccountAndPublishesWhenItsAccountReturns(verifyBeforeRecording: Bool) async throws {
         let directory = try TestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let cloud = FakeCloud(profile: TestSupport.profile)
-        _ = try await TestSupport.verifiedStore(directory, cloud: cloud)
-        await cloud.failAccount(CKError(.networkUnavailable))
-        let store = try TestSupport.store(directory, cloud: cloud)
-        let capture = try await TestSupport.capture(store: store, plan: store.makePlan(context: .prose, capabilities: TestSupport.capabilities()))
+        let library = directory.appending(path: "library")
+        _ = try await TestSupport.verifiedStore(library, cloud: cloud)
+        var store = try TestSupport.store(library, cloud: cloud)
+        let plan = try await store.makePlan(context: .prose, capabilities: TestSupport.capabilities())
 
         await cloud.setAccount("account-b")
-        await cloud.failAccount(nil)
-        _ = try await store.refresh()
+        if verifyBeforeRecording { try await store.refresh() }
+        let capture = try await TestSupport.capture(store: store, plan: plan)
+        let hash = try #require(capture.originalSHA256)
+        let result = TestSupport.result(for: capture)
+        try await store.addResult(result)
+
+        try await store.refresh()
         #expect(store.accountSession()?.accountIdentifier == "account-b")
         let mismatched = try await store.status()
         #expect(mismatched.heldCaptureCount == 1)
@@ -56,11 +62,15 @@ import Testing
         #expect(try await store.ownership(ofCapture: capture.id) == .held)
         let underB = try await store.publishPending()
         #expect(underB.failures.isEmpty)
-        _ = try await store.publishPending()
-        #expect(await cloud.createCount == 0)
+        store = try await TestSupport.verifiedStore(library, cloud: cloud, capacity: underB.usedBytes)
+        try await store.publishPending()
+        #expect(await cloud.createAttempts.isEmpty)
+        #expect(try await store.ownership(ofCapture: capture.id) == .held)
         #expect(try await store.entries().isEmpty)
-        let quarantined = try LibraryFiles.read(DictationCapture.self, at: LibraryFiles(root: directory).folder(capture.id, account: nil).appending(path: "capture.json"))
+        let folder = LibraryFiles(root: library).folder(capture.id, account: nil)
+        let quarantined = try LibraryFiles.read(DictationCapture.self, at: folder.appending(path: "capture.json"))
         #expect(quarantined.expectedAccount == "account-a")
+        #expect(try LibraryFiles.hashFile(folder.appending(path: "original.caf")) == hash)
 
         await cloud.setAccount("account-a")
         await #expect(throws: DictationLibraryError.accountChanged) { try await store.refresh() }
@@ -68,7 +78,12 @@ import Testing
         #expect(try await store.ownership(ofCapture: capture.id) == .awaitingVerification)
         _ = try await store.publishPending()
         #expect(try await store.ownership(ofCapture: capture.id) == .current)
-        #expect(await cloud.records.keys.contains(DictationLibrarySchema.captureName(capture.id)))
+
+        let archive = try TestSupport.archive(directory.appending(path: "archive"), cloud: cloud)
+        try await archive.refresh()
+        #expect(try await archive.entry(for: capture.id)?.results == [result])
+        let original = try await archive.original(for: capture.id)
+        #expect(try LibraryFiles.hashFile(original) == hash)
     }
 
     @Test func awaitingCapturesAreHeldWhileSignedOutAndPublishWhenTheSameAccountReturns() async throws {
