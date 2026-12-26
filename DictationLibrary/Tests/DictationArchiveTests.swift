@@ -15,7 +15,7 @@ import Testing
             directory = try TestSupport.temporaryDirectory()
             cloud = FakeCloud(profile: TestSupport.profile)
             let store = try await TestSupport.verifiedStore(directory.appending(path: "producer"), cloud: cloud)
-            capture = try await TestSupport.capture(store: store, plan: store.makePlan(context: .prose, capabilities: TestSupport.capabilities()), seconds: 8)
+            capture = try await TestSupport.capture(store: store, plan: store.makePlan(context: .prose, capabilities: TestSupport.capabilities()), seconds: 2)
             try await store.addResult(TestSupport.result(for: capture, text: "raw"))
             try await store.publishPending()
             let original = try #require(try await store.entries().first?.originalURL)
@@ -35,7 +35,7 @@ import Testing
         #expect(await fixture.cloud.chunkFetches == 0)
         let requested = await fixture.cloud.requestedKeys
         #expect(requested.count > 1)
-        #expect(requested.allSatisfy { $0 == DictationLibrarySchema.metadataKeys && !$0.contains(DictationLibrarySchema.originalAssetKey) })
+        #expect(requested.allSatisfy { Set($0) == ["payload", "contentHash"] })
         let entry = try #require(try await fixture.archive.entries().first)
         #expect(entry.originalURL == nil)
         #expect(entry.results.map(\.text) == ["raw"])
@@ -184,18 +184,7 @@ import Testing
         await #expect(throws: DictationLibraryError.capacityExceeded(limit: limit, used: limit - 128)) {
             try await bounded.addResult(TestSupport.result(for: fixture.capture, text: String(repeating: "x", count: 1_024)), session: session)
         }
-    }
-
-    @Test func audioIsFetchedOnDemandAndVerified() async throws {
-        let fixture = try await Fixture()
-        defer { try? FileManager.default.removeItem(at: fixture.directory) }
-        try await fixture.archive.refresh()
-        let url = try await fixture.archive.original(for: fixture.capture.id)
-        #expect(try Data(contentsOf: url) == fixture.originalBytes)
-        #expect(await fixture.cloud.chunkFetches > 1)
-        let fetches = await fixture.cloud.chunkFetches
-        _ = try await fixture.archive.original(for: fixture.capture.id)
-        #expect(await fixture.cloud.chunkFetches == fetches)
+        #expect(try LibraryFiles(root: root).usedBytes() <= limit)
     }
 
     @Test func tamperedAudioIsRejectedAndLeavesNoFile() async throws {
@@ -204,7 +193,8 @@ import Testing
         try await fixture.archive.refresh()
         await fixture.cloud.corrupt(true)
         await #expect(throws: DictationLibraryError.contentConflict(fixture.capture.id.uuidString)) { try await fixture.archive.original(for: fixture.capture.id) }
-        #expect(try await fixture.archive.entries().first?.originalURL == nil)
+        let entry = try #require(try await fixture.archive.entry(for: fixture.capture.id))
+        #expect(entry.originalURL == nil)
         await fixture.cloud.corrupt(false)
         _ = try await fixture.archive.original(for: fixture.capture.id)
     }
@@ -219,24 +209,9 @@ import Testing
         let report = try await small.retainAllOriginals()
         #expect(report.capacityExceeded)
         #expect(report.fetchedCount == 0)
-        #expect(try await small.entries().first?.originalURL == nil)
-    }
-
-    @Test func restartedReplicaReservesMetadataBeforeWriting() async throws {
-        let fixture = try await Fixture()
-        defer { try? FileManager.default.removeItem(at: fixture.directory) }
-        try await fixture.archive.refresh()
-        _ = try await fixture.archive.retainAllOriginals()
-        let root = fixture.directory.appending(path: "archive")
-        let limit = try LibraryFiles(root: root).usedBytes() + 256
-        let restarted = try TestSupport.archive(root, cloud: fixture.cloud, capacity: limit)
-        let result = TestSupport.result(for: fixture.capture, text: String(repeating: "x", count: 1_024))
-        do {
-            try await restarted.addResult(result, session: producerSession(fixture))
-            Issue.record("metadata must count existing originals against capacity")
-        } catch DictationLibraryError.capacityExceeded {
-            #expect(try LibraryFiles(root: root).usedBytes() <= limit)
-        }
+        #expect(await fixture.cloud.chunkFetches == 0)
+        let entry = try #require(try await small.entry(for: fixture.capture.id))
+        #expect(entry.originalURL == nil)
     }
 
     @Test func overlappingOriginalRequestsShareOneVerifiedDownload() async throws {
@@ -254,7 +229,11 @@ import Testing
         #expect(urls.count == 12)
         #expect(Set(urls).count == 1)
         #expect(try Data(contentsOf: #require(urls.first)) == fixture.originalBytes)
-        #expect(await fixture.cloud.chunkFetches == (fixture.originalBytes.count + 16_383) / 16_384)
+        let chunks = (fixture.originalBytes.count + 16_383) / 16_384
+        try #require(chunks > 1)
+        #expect(await fixture.cloud.chunkFetches == chunks)
+        #expect(try await fixture.archive.original(for: fixture.capture.id) == urls.first)
+        #expect(await fixture.cloud.chunkFetches == chunks)
     }
 
     @Test func exportIsSealedCompleteAndHardLinked() async throws {
@@ -294,7 +273,8 @@ import Testing
         let source = try #require(try await fixture.archive.entries().first?.originalURL)
         let linked = try FileManager.default.attributesOfItem(atPath: export.directory.appending(path: audio.path).path)[.systemFileNumber] as? Int
         let original = try FileManager.default.attributesOfItem(atPath: source.path)[.systemFileNumber] as? Int
-        #expect(linked == original)
+        let inode = try #require(linked)
+        #expect(inode == original)
 
         _ = try await fixture.archive.export(to: exports)
         _ = try await fixture.archive.export(to: exports)
@@ -356,7 +336,8 @@ import Testing
         #expect(await fixture.cloud.createCount == createsBefore + 1)
         #expect(await fixture.cloud.resultRecordNames().count == 2)
         try await fixture.archive.addResult(retranscription, session: session)
-        #expect(await fixture.cloud.resultRecordNames().count == 2)
+        try await fixture.archive.publishPendingResults(session: session)
+        #expect(await fixture.cloud.createCount == createsBefore + 1)
         #expect(try await fixture.archive.entries().first?.results.count == 2)
 
         let report = try await fixture.archive.refresh()

@@ -87,7 +87,7 @@ public final class ElevenLabsTranscriptionProvider: TranscriptionProvider {
 
     /// Scribe v2 accepts up to 1,000 keyterms of at most 50 characters and
     /// 5 words each; drop entries the API would reject.
-    static func compatibleKeyterms(from vocabulary: [String]) -> [String] {
+    private static func compatibleKeyterms(from vocabulary: [String]) -> [String] {
         Array(
             CustomVocabulary.normalized(vocabulary)
                 .filter {

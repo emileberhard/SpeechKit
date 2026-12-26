@@ -81,7 +81,10 @@ struct GeminiRealtimeTests {
     }
 
     @Test func decodesSetupPartialAndCommittedEvents() throws {
-        #expect(try GeminiRealtimeAPI.decodeEvent(from: Data(#"{"setupComplete":{}}"#.utf8)) != nil)
+        guard case .setupComplete = try GeminiRealtimeAPI.decodeEvent(from: Data(#"{"setupComplete":{}}"#.utf8)) else {
+            Issue.record("Expected session readiness")
+            return
+        }
 
         let partial = try GeminiRealtimeAPI.decodeEvent(
             from: Data(#"{"serverContent":{"interimInputTranscription":{"text":"Hej"}}}"#.utf8)
@@ -102,11 +105,16 @@ struct GeminiRealtimeTests {
         #expect(committedText == "Hej Stockholm.")
     }
 
-    @Test func surfacesServerErrors() {
-        #expect(throws: GeminiRealtimeSessionError.self) {
+    @Test func surfacesServerErrors() throws {
+        let error = try #require(throws: GeminiRealtimeSessionError.self) {
             _ = try GeminiRealtimeAPI.decodeEvent(
                 from: Data(#"{"error":{"code":429,"message":"Rate limited","status":"RESOURCE_EXHAUSTED"}}"#.utf8)
             )
         }
+        guard case .server(let message) = error else {
+            Issue.record("Expected the server error, got \(error)")
+            return
+        }
+        #expect(message.contains("429") && message.contains("RESOURCE_EXHAUSTED"))
     }
 }

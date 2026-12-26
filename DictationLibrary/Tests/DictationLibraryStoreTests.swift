@@ -161,7 +161,9 @@ import Testing
 
         try FileManager.default.removeItem(at: directory.appending(path: LibraryFiles(root: directory).partition("account-a").lastPathComponent).appending(path: "\(capture.id.uuidString)/published.json"))
         let replay = try await TestSupport.verifiedStore(directory, cloud: cloud)
-        try await replay.publishPending()
+        let status = try await replay.publishPending()
+        #expect(status.pendingCaptureCount == 0 && status.failures.isEmpty)
+        #expect(await cloud.createCount > firstCreates)
         #expect(await cloud.records.keys.sorted() == firstNames)
     }
 
@@ -207,17 +209,6 @@ import Testing
         #expect(try await restarted.recoverInterruptedCaptures().isEmpty)
         try await restarted.publishPending()
         #expect(await cloud.records.keys.contains("capture-\(id.uuidString)"))
-    }
-
-    @Test func captureWithoutAudioLeavesNothingPending() async throws {
-        let directory = try TestSupport.temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let cloud = FakeCloud(profile: TestSupport.profile)
-        let store = try await TestSupport.verifiedStore(directory, cloud: cloud)
-        _ = try await store.beginCapture(plan: store.makePlan(context: .prose, capabilities: TestSupport.capabilities()))
-        let restarted = try await TestSupport.verifiedStore(directory, cloud: cloud)
-        _ = try await restarted.recoverInterruptedCaptures()
-        #expect(try await restarted.status().pendingCaptureCount == 0)
     }
 
     @Test func staleAccountPlanIsRejected() async throws {
@@ -294,7 +285,7 @@ import Testing
         try await store.addResult(TestSupport.result(for: capture, text: "one", id: id))
         try await store.addResult(TestSupport.result(for: capture, text: "one", id: id))
         await #expect(throws: DictationLibraryError.contentConflict(id.uuidString)) { try await store.addResult(TestSupport.result(for: capture, text: "two", id: id)) }
-        #expect(try await store.entries().first?.results.count == 1)
+        #expect(try await store.entry(for: capture.id)?.results.map(\.text) == ["one"])
         await #expect(throws: DictationLibraryError.invalidCapture(UUID(uuidString: "00000000-0000-0000-0000-000000000001")!)) {
             try await store.addResult(DictationResultVersion(id: UUID(), captureID: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, createdAt: .now, kind: .failure, text: "", model: "m", contextWasUsed: false, parentResultID: nil, plan: capture.plan))
         }
@@ -341,7 +332,9 @@ import Testing
         let store = try await TestSupport.verifiedStore(directory, cloud: cloud, capacity: before.usedBytes)
         let after = try await store.publishPending()
         #expect(after.usedBytes < before.usedBytes)
-        #expect(try await store.entries().first?.originalURL == nil)
+        #expect(after.failures.isEmpty)
+        let retained = try #require(try await store.entry(for: capture.id))
+        #expect(retained.originalURL == nil)
 
         try await store.addResult(TestSupport.result(for: capture))
         try await store.publishPending()
@@ -372,24 +365,10 @@ import Testing
         #expect(status.usedBytes <= limit / 2)
         #expect(status.failures.isEmpty)
         let entries = try await tight.entries()
-        #expect(entries.first { $0.id == oldest.id }?.originalURL == nil)
+        let released = try #require(entries.first { $0.id == oldest.id })
+        #expect(released.originalURL == nil)
         #expect(entries.first { $0.id == newest.id }?.originalURL != nil)
         #expect(FileManager.default.fileExists(atPath: LibraryFiles(root: directory).folder(held.id, account: "account-b").appending(path: "original.caf").path))
-    }
-
-    @Test func aFullStoreStillReleasesUploadedOriginals() async throws {
-        let directory = try TestSupport.temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let cloud = FakeCloud(profile: TestSupport.profile)
-        let roomy = try await TestSupport.verifiedStore(directory, cloud: cloud)
-        let capture = try await TestSupport.capture(store: roomy, plan: roomy.makePlan(context: .prose, capabilities: TestSupport.capabilities()))
-        let uploaded = try await roomy.publishPending()
-
-        let full = try await TestSupport.verifiedStore(directory, cloud: cloud, capacity: uploaded.usedBytes)
-        let status = try await full.publishPending()
-        #expect(status.failures.isEmpty)
-        #expect(status.usedBytes < uploaded.usedBytes)
-        #expect(try await full.entries().first { $0.id == capture.id }?.originalURL == nil)
     }
 
     @Test func publicationNeverReleasesUnacknowledgedOriginals() async throws {
@@ -408,7 +387,8 @@ import Testing
         let status = try await tight.publishPending()
         #expect(status.failures.map(\.captureID) == [pending.id])
         let entries = try await tight.entries()
-        #expect(entries.first { $0.id == uploaded.id }?.originalURL == nil)
+        let released = try #require(entries.first { $0.id == uploaded.id })
+        #expect(released.originalURL == nil)
         #expect(entries.first { $0.id == pending.id }?.originalURL != nil)
     }
 
@@ -429,7 +409,8 @@ import Testing
         #expect(status.failures.first?.error == .cloudOriginalMissing)
         let entries = try await full.entries()
         #expect(entries.first { $0.id == lost.id }?.originalURL != nil)
-        #expect(entries.first { $0.id == held.id }?.originalURL == nil)
+        let released = try #require(entries.first { $0.id == held.id })
+        #expect(released.originalURL == nil)
     }
 
     @Test func aFailedICloudCheckKeepsOriginalsAndIsReported() async throws {
@@ -449,7 +430,8 @@ import Testing
         await cloud.failMissingCheck(false)
         let recovered = try await full.publishPending()
         #expect(recovered.failures.isEmpty)
-        #expect(try await full.entries().first { $0.id == capture.id }?.originalURL == nil)
+        let retained = try #require(try await full.entry(for: capture.id))
+        #expect(retained.originalURL == nil)
     }
 
     @Test func aReseedDuringPublicationReleasesOnlyOriginalsCloudKitHoldsAgain() async throws {
@@ -465,7 +447,7 @@ import Testing
         let tight = try await TestSupport.verifiedStore(directory, cloud: cloud, capacity: roomy.status().usedBytes + 4_096)
         await cloud.holdCreate(named: DictationLibrarySchema.captureName(pending.id))
         let publication = Task { try await tight.publishPending() }
-        await cloud.waitUntilCreateHeld()
+        try await cloud.waitUntilCreateHeld()
         await cloud.deleteZone()
         try await tight.reseedPublication(session: #require(tight.accountSession()))
         await cloud.releaseCreate()
@@ -519,24 +501,6 @@ import Testing
         try await restarted.publishPending()
         #expect(try await restarted.ownership(ofCapture: capture.id) == .current)
         #expect(await cloud.records.keys.contains("capture-\(capture.id.uuidString)"))
-    }
-
-    @Test func recoveryPreservesASealedOriginalWithoutItsFinalManifestFields() async throws {
-        let directory = try TestSupport.temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let cloud = FakeCloud(profile: TestSupport.profile)
-        let store = try await TestSupport.verifiedStore(directory, cloud: cloud)
-        var capture = try await TestSupport.capture(store: store, plan: store.makePlan(context: .prose, capabilities: TestSupport.capabilities()))
-        let expectedHash = capture.originalSHA256
-        capture.originalSHA256 = nil
-        capture.originalByteCount = nil
-        let folder = LibraryFiles(root: directory).folder(capture.id, account: "account-a")
-        try LibraryFiles.write(capture, to: folder.appending(path: "capture.json"))
-        let restarted = try await TestSupport.verifiedStore(directory, cloud: cloud)
-        _ = try await restarted.recoverInterruptedCaptures()
-        let recovered = try #require(try await restarted.entries().first)
-        #expect(recovered.capture.originalSHA256 == expectedHash)
-        #expect(recovered.originalURL != nil)
     }
 
     @Test func corruptCaptureDoesNotBlockHealthyPublication() async throws {
@@ -595,7 +559,7 @@ import Testing
         let capture = try await TestSupport.capture(store: store, plan: store.makePlan(context: .chat, capabilities: TestSupport.capabilities()))
         await cloud.holdCreate(named: DictationLibrarySchema.captureName(capture.id))
         let publication = Task { try await store.publishPending() }
-        await cloud.waitUntilCreateHeld()
+        try await cloud.waitUntilCreateHeld()
         #expect(try await store.status().pendingCaptureCount == 1)
         await cloud.releaseCreate()
         #expect(try await publication.value.pendingCaptureCount == 0)
@@ -611,30 +575,13 @@ import Testing
         _ = try await store.status()
         await cloud.holdCreate(named: DictationLibrarySchema.chunkName(capture.id, index: 0))
         let publication = Task { try await store.publishPending() }
-        await cloud.waitUntilCreateHeld()
+        try await cloud.waitUntilCreateHeld()
         await cloud.deleteZone()
         let reset = try await store.reseedPublication(session: #require(store.accountSession()))
         await cloud.releaseCreate()
         _ = try await publication.value
         #expect(reset == 0)
         #expect(await cloud.records.keys.contains(DictationLibrarySchema.captureName(capture.id)))
-    }
-
-    @Test func aRecoveryFailureClearsOnceTheCaptureReadsAgain() async throws {
-        let directory = try TestSupport.temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let cloud = FakeCloud(profile: TestSupport.profile)
-        let store = try await TestSupport.verifiedStore(directory, cloud: cloud)
-        let capture = try await TestSupport.capture(store: store, plan: store.makePlan(context: .chat, capabilities: TestSupport.capabilities()))
-        #expect(try await store.publishPending().pendingCaptureCount == 0)
-        let manifest = LibraryFiles(root: directory).folder(capture.id, account: "account-a").appending(path: "capture.json")
-        let intact = try Data(contentsOf: manifest)
-        let reopened = try await TestSupport.verifiedStore(directory, cloud: cloud)
-        try Data("unreadable for now".utf8).write(to: manifest)
-        _ = try await reopened.recoverInterruptedCaptures()
-        try intact.write(to: manifest)
-        _ = try await reopened.recoverInterruptedCaptures()
-        #expect(try await reopened.publishPending().failures.isEmpty)
     }
 
     @Test func aRecoveryFailureEndsWhenAdoptionMovesTheFolder() async throws {
@@ -648,6 +595,7 @@ import Testing
         let intact = try Data(contentsOf: manifest)
         try Data("unreadable for now".utf8).write(to: manifest)
         _ = try await store.recoverInterruptedCaptures()
+        #expect(try await store.status().failures.map(\.captureID) == [capture.id])
         try intact.write(to: manifest)
         try await store.publishPending()
         #expect(try await store.ownership(ofCapture: capture.id) == .current)
@@ -750,6 +698,7 @@ import Testing
         var capture = try await TestSupport.capture(store: store, plan: store.makePlan(context: .chat, capabilities: TestSupport.capabilities()))
         let folder = LibraryFiles(root: directory).folder(capture.id, account: "account-a")
         let manifest = folder.appending(path: "capture.json")
+        let expectedHash = try #require(capture.originalSHA256)
         capture.originalSHA256 = nil
         capture.originalByteCount = nil
         let validManifest = try LibraryFiles.encode(capture)
@@ -759,11 +708,14 @@ import Testing
         #expect(try await restarted.status().failures.map(\.captureID) == [capture.id])
         try validManifest.write(to: manifest)
         let recovered = try await restarted.recoverInterruptedCaptures()
-        #expect(recovered.map(\.id) == [capture.id])
-        #expect(recovered.first?.interrupted == true)
+        try #require(recovered.map(\.id) == [capture.id])
+        #expect(recovered[0].interrupted)
+        #expect(recovered[0].originalSHA256 == expectedHash)
+        #expect(try await restarted.entry(for: capture.id)?.originalURL != nil)
         #expect(try await restarted.status().failures.isEmpty)
         try Data("must not reopen a completed recovery".utf8).write(to: manifest)
         #expect(try await restarted.recoverInterruptedCaptures().isEmpty)
+        #expect(try await restarted.status().failures.isEmpty)
         try LibraryFiles.write(recovered[0], to: manifest)
         #expect(try await restarted.status().failures.isEmpty)
         #expect(try await restarted.publishPending().pendingCaptureCount == 0)

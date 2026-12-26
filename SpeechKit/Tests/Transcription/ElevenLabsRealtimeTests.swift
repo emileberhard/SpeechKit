@@ -49,10 +49,14 @@ struct ElevenLabsRealtimeTests {
         #expect(components.queryItems?.first { $0.name == "language_code" }?.value == "sv")
     }
 
-    @Test func primesAutomaticDetectionForSeveralPreferredLanguages() async throws {
+    @Test(arguments: [
+        (["sv", "en"], "Vi pratar svenska and English."),
+        (["de", "fr"], "Vi pratar Deutsch and français."),
+    ])
+    func primesAutomaticDetectionForSeveralPreferredLanguages(hints: [String], context: String) async throws {
         let configuration = try ElevenLabsRealtimeSessionConfiguration(
             access: .testRouter(),
-            languageHints: ["sv", "en"]
+            languageHints: hints
         )
         let session = ElevenLabsRealtimeSession(configuration: configuration)
 
@@ -62,20 +66,8 @@ struct ElevenLabsRealtimeTests {
         let components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
 
         #expect(conditioning.languageCode == nil)
-        #expect(conditioning.previousText == "Vi pratar svenska and English.")
+        #expect(conditioning.previousText == context)
         #expect(components.queryItems?.contains { $0.name == "language_code" } == false)
-    }
-
-    @Test func buildsLanguageContextDynamically() throws {
-        let configuration = try ElevenLabsRealtimeSessionConfiguration(
-            access: .testRouter(),
-            languageHints: ["de", "fr"]
-        )
-
-        let conditioning = configuration.languageConditioning()
-
-        #expect(conditioning.previousText == "Vi pratar Deutsch and français.")
-        #expect(conditioning.previousText?.count ?? 0 < ElevenLabsRealtimeAPI.previousTextRecommendedLimit)
     }
 
     @Test func compactsLongLanguageContextWithoutSplittingCodes() throws {
@@ -102,16 +94,17 @@ struct ElevenLabsRealtimeTests {
     }
 
     @Test func validatesRealtimeKeytermLimits() throws {
+        let access = try SpeechProviderAccess.testRouter()
         #expect(throws: SpeechKitError.self) {
             _ = try ElevenLabsRealtimeSessionConfiguration(
-                access: .testRouter(),
+                access: access,
                 keyterms: Array(repeating: "term", count: 51)
             )
         }
 
         #expect(throws: SpeechKitError.self) {
             _ = try ElevenLabsRealtimeSessionConfiguration(
-                access: .testRouter(),
+                access: access,
                 keyterms: ["twenty-one characters"]
             )
         }
@@ -193,8 +186,7 @@ struct ElevenLabsRealtimeTests {
         #expect(languageCode == "sv")
         #expect(words?.count == 1)
         #expect(words?.first?.speakerID == "speaker_0")
-        #expect(words?.first?.characters?.count == 2)
-        #expect(words?.first?.characters?.first?.text == "h")
+        #expect(words?.first?.characters?.map(\.text) == ["h", "e"])
     }
 
     @Test func decodesCommittedTranscriptWithNullWords() throws {
@@ -254,8 +246,12 @@ struct ElevenLabsRealtimeTests {
         }
         """
 
-        #expect(throws: ElevenLabsRealtimeSessionError.self) {
+        let error = try #require(throws: ElevenLabsRealtimeSessionError.self) {
             _ = try ElevenLabsRealtimeAPI.decodeEvent(from: Data(json.utf8))
+        }
+        guard case .server("rate_limited", "Too many requests") = error else {
+            Issue.record("Expected the server error, got \(error)")
+            return
         }
     }
 }

@@ -29,7 +29,7 @@ public struct DictationDelivery: Codable, Equatable, Sendable, Identifiable {
 
 struct DeliveryJournal {
     static let file = "deliveries.json"
-    static let limit = 500
+    private static let limit = 500
 
     private let url: URL
     private let capacity: LibraryCapacity

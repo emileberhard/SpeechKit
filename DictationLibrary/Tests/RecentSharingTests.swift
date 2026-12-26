@@ -152,8 +152,12 @@ import Testing
         }
         let first = item("retained")
         _ = try group.prepare(first, account: "account-a", now: .now)
-        #expect(throws: DictationLibraryError.self) {
+        let error = #expect(throws: DictationLibraryError.self) {
             _ = try group.prepare(item(String(repeating: "x", count: 1 << 20)), account: "account-a", now: .now)
+        }
+        guard case .capacityExceeded = error else {
+            Issue.record("Expected the manifest size limit")
+            return
         }
         #expect(try RecentGroup.manifest(in: group.partition("account-a")).items.map(\.captureID) == [first.captureID])
     }
@@ -216,22 +220,15 @@ import Testing
         _ = try await refresh.value
     }
 
-    @Test func darwinNotificationsWakeAnActiveReader() async throws {
+    @Test(.timeLimit(.minutes(1))) func darwinNotificationsWakeAnActiveReader() async throws {
         let pair = try await Pair()
         defer { try? FileManager.default.removeItem(at: pair.directory) }
-        let events = await pair.reader.recentEvents()
-        let woke = Task {
-            var iterator = events.makeAsyncIterator()
-            _ = await iterator.next()
-            return await iterator.next() != nil
-        }
-        try await Task.sleep(for: .milliseconds(50))
+        var events = await pair.reader.recentEvents().makeAsyncIterator()
+        try #require(await events.next() != nil)
         let writer = try await TestSupport.recording(pair.publisher)
         try await pair.publisher.addResult(TestSupport.result(for: writer, text: "ping", delivery: .selected))
         try await pair.publisher.publishPending()
-        let timeout = Task { try await Task.sleep(for: .seconds(10)); woke.cancel() }
-        #expect(await woke.value)
-        timeout.cancel()
+        #expect(await events.next() != nil)
     }
 
     @Test func unavailableGroupsLeaveTheOrdinaryStoreWorking() async throws {
@@ -311,7 +308,10 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: staging.path))
         #expect(try !group.install(reservation, staged: staging, account: "account-a"))
         let partition = group.partition("account-a")
-        #expect(try RecentGroup.manifest(in: partition).items.first?.audio == nil)
+        let retained = try #require(try RecentGroup.manifest(in: partition).items.first)
+        #expect(retained.captureID == item.captureID)
+        #expect(retained.result?.text == "hi")
+        #expect(retained.audio == nil)
 
         guard case .committed(_, let second?) = try group.prepare(item, account: "account-a", now: now) else { Issue.record("no reservation"); return }
         let secondStaging = group.stagingURL(second, account: "account-a")
@@ -340,7 +340,7 @@ import Testing
         try FileManager.default.removeItem(at: installed)
         try FileManager.default.createSymbolicLink(at: installed, withDestinationURL: decoy)
         let destination = pair.directory.appending(path: "copy.caf")
-        await #expect(throws: DictationLibraryError.self) { try await pair.reader.copyRecentOriginal(for: capture.id, to: destination, session: pair.lease()) }
+        await #expect(throws: DictationLibraryError.invalidRecord(installed.lastPathComponent)) { try await pair.reader.copyRecentOriginal(for: capture.id, to: destination, session: pair.lease()) }
         try FileManager.default.removeItem(at: installed)
         try Data("short".utf8).write(to: installed)
         await #expect(throws: DictationLibraryError.contentConflict(capture.id.uuidString)) { try await pair.reader.copyRecentOriginal(for: capture.id, to: destination, session: pair.lease()) }

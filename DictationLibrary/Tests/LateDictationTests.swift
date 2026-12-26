@@ -26,10 +26,13 @@ import Testing
         await cloud.holdCreate(named: Self.chunk(capture))
         await cloud.failCreates(CKError(.operationCancelled))
         let pass = Task { try await store.publishPending() }
-        await cloud.waitUntilCreateHeld()
+        try await cloud.waitUntilCreateHeld()
         pass.cancel()
         await cloud.releaseCreate()
         await #expect(throws: CancellationError.self) { try await pass.value }
+        let pending = try await store.status()
+        #expect(pending.failures.isEmpty)
+        #expect(pending.pendingCaptureCount == 1)
         await cloud.failCreates(nil)
         _ = try await sleeper.waitForRequests(1)
         sleeper.releaseAll()
@@ -44,7 +47,11 @@ import Testing
         let older = try await Self.captured(store)
         let stuck = try await Self.captured(store)
         await cloud.failCreate(named: Self.chunk(stuck), with: CKError(.networkFailure))
-        for _ in 0..<3 { _ = try? await store.publishPending() }
+        for _ in 0..<2 {
+            await #expect(throws: DictationLibraryError.cloudFailure(domain: CKErrorDomain, code: CKError.networkFailure.rawValue)) {
+                try await store.publishPending()
+            }
+        }
         #expect(await cloud.createdNames().contains(Self.metadata(older)))
         await cloud.failCreate(named: Self.chunk(stuck), with: nil)
         #expect(try await store.publishPending().pendingCaptureCount == 0)
@@ -64,21 +71,19 @@ import Testing
         await cloud.holdCreate(named: text)
         await cloud.failCreate(named: text, with: CKError(.networkFailure))
         try await store.addResult(selected)
-        await cloud.waitUntilCreateHeld(named: text)
+        try await cloud.waitUntilCreateHeld(named: text)
         _ = try await writer.finish()
         await cloud.holdCreate(named: Self.chunk(other))
         let pass = Task { try await store.publishPending() }
-        await cloud.waitUntilCreateHeld(named: Self.chunk(other))
+        try await cloud.waitUntilCreateHeld(named: Self.chunk(other))
         await cloud.releaseCreate(named: text)
         try await TestSupport.eventually { await cloud.createAttempts.contains(text) }
-        try await Task.sleep(for: .milliseconds(100))
         await cloud.releaseCreate(named: Self.chunk(other))
         _ = await pass.result
+        _ = try await sleeper.waitForRequests(1)
         await cloud.failCreate(named: text, with: nil)
-        try await TestSupport.eventually {
-            sleeper.releaseAll()
-            return try await store.status().pendingCaptureCount == 0
-        }
+        sleeper.releaseAll()
+        try await TestSupport.eventually { try await store.status().pendingCaptureCount == 0 }
         #expect(await cloud.createdNames().contains(text))
     }
 
@@ -94,7 +99,7 @@ import Testing
         let hung = try await Self.captured(store)
         await cloud.holdCreate(named: Self.chunk(hung))
         let pass = Task { try await store.publishPending() }
-        await cloud.waitUntilCreateHeld()
+        try await cloud.waitUntilCreateHeld()
         let later = try await Self.captured(store)
         deadlines.releaseAll()
         await #expect(throws: DictationLibraryError.cloudFailure(domain: NSURLErrorDomain, code: NSURLErrorTimedOut)) { try await pass.value }
@@ -106,7 +111,10 @@ import Testing
             let names = await cloud.createdNames()
             return names.contains(Self.metadata(later)) && names.contains(Self.metadata(hung))
         }
-        try await TestSupport.eventually { await store.deliveries().allSatisfy { $0.sentAt != nil } }
+        try await TestSupport.eventually {
+            let sent = await store.deliveries().filter { $0.sentAt != nil }
+            return Set(sent.map(\.id)) == [later.id, hung.id]
+        }
         await cloud.releaseCreate()
     }
 }
@@ -123,7 +131,11 @@ import Testing
 
         let full = try await TestSupport.verifiedStore(directory, cloud: cloud, capacity: LibraryFiles(root: directory).usedBytes())
         let next = try await full.makePlan(context: .prose, capabilities: TestSupport.capabilities())
-        await #expect(throws: DictationLibraryError.self) { try await full.beginCapture(plan: next) }
+        let error = try await #require(throws: DictationLibraryError.self) { try await full.beginCapture(plan: next) }
+        guard case .capacityExceeded = error else {
+            Issue.record("Expected a full store, got \(error)")
+            return
+        }
         let text = TestSupport.result(for: captures[0], text: "kept")
         try await full.addResult(text)
         let status = try await full.publishPending()

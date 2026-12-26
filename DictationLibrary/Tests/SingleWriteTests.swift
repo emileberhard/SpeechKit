@@ -41,20 +41,30 @@ import Testing
         defer { try? FileManager.default.removeItem(at: directory) }
         let cloud = FakeCloud(profile: TestSupport.profile)
         let store = try await Self.store(directory, cloud)
-        let writer = try await TestSupport.recording(store)
+        let older = try await TestSupport.recording(store, seconds: 0.2).finish()
+        let plain = TestSupport.result(for: older)
+        try await store.addResult(plain)
+        await cloud.holdCreate(named: DictationLibrarySchema.captureName(older.id))
+
+        let writer = try await TestSupport.recording(store, seconds: 0.2)
         let capture = try await writer.finish()
         let pass = Task { try await store.publishPending() }
-        try await Task.sleep(for: .milliseconds(200))
+        try await cloud.waitUntilCreateHeld()
         #expect(await cloud.createCount == 0)
         let selected = TestSupport.result(for: writer, text: "ready", delivery: .selected)
         try await store.addResult(selected)
+        await cloud.releaseCreate()
         #expect(try await TestSupport.bounded(3) { try await pass.value }.pendingCaptureCount == 0)
-        #expect(await cloud.createCount == 1)
+        #expect(await cloud.createCount == 2)
+        let sent = Self.names(older, [plain]).union(Self.names(capture, [selected]))
+        #expect(await Set(cloud.createdNames()) == sent)
 
         let impatient = try await Self.store(directory.appending(path: "short"), cloud, window: .milliseconds(300))
-        let silent = try await TestSupport.recording(impatient).finish()
+        let silent = try await TestSupport.recording(impatient, seconds: 0.2).finish()
+        let finished = try #require(silent.finishedAt)
         #expect(try await TestSupport.bounded(5) { try await impatient.publishPending() }.pendingCaptureCount == 0)
-        #expect(await Set(cloud.createdNames()) == Self.names(capture, [selected]).union(Self.names(silent, [])))
+        #expect(Date.now.timeIntervalSince(finished) >= 0.3)
+        #expect(await Set(cloud.createdNames()) == sent.union(Self.names(silent, [])))
     }
 
     @Test func textStillGoesFirstWhenTheAudioIsLongOrStillRecording() async throws {
@@ -74,7 +84,7 @@ import Testing
         await cloud.holdCreate(named: DictationLibrarySchema.chunkName(capture.id, index: 0))
         try await store.addResult(text)
         let pass = Task { try await store.publishPending() }
-        await cloud.waitUntilCreateHeld()
+        try await cloud.waitUntilCreateHeld()
         #expect(await cloud.createdNames().contains(DictationLibrarySchema.resultName(text.id)))
         await cloud.releaseCreate()
         _ = try await pass.value
@@ -148,6 +158,8 @@ import Testing
         let capture = try await writer.finish()
         try await TestSupport.eventually { await cloud.createdNames().count == 3 }
         try await TestSupport.eventually { (try? await store.publishPending().pendingCaptureCount) == 0 }
+        let result = DictationLibrarySchema.resultName(selected.id)
+        #expect(await cloud.createAttempts.count { $0 == result } > 1)
         #expect(await cloud.createdNames().count == 3)
         #expect(await Set(cloud.createdNames()) == Self.names(capture, [selected]))
     }
@@ -177,10 +189,12 @@ import Testing
         var journal = DeliveryJournal(root: directory.appending(path: "journal"), capacity: LibraryCapacity(limit: 1))
         let waiting = UUID()
         journal.update([waiting]) { $0.savedAt = Date(timeIntervalSince1970: 1) }
-        for index in 0..<(DeliveryJournal.limit + 20) {
-            journal.update([UUID()]) { $0.savedAt = Date(timeIntervalSince1970: Double(index + 2)); $0.sentAt = $0.savedAt }
+        let delivered = (0..<500).map { _ in UUID() }
+        journal.update(delivered) {
+            $0.savedAt = Date(timeIntervalSince1970: 2)
+            $0.sentAt = $0.savedAt
         }
-        #expect(journal.deliveries.count == DeliveryJournal.limit)
+        #expect(journal.deliveries.count == 500)
         #expect(journal.deliveries.contains { $0.id == waiting })
     }
 
@@ -197,7 +211,8 @@ import Testing
         let cloud = FakeCloud(profile: TestSupport.profile)
         #expect(try await BoundedCloud(cloud: cloud).accountIdentifier() == "account-a")
         await cloud.failAccount(CKError(.notAuthenticated))
-        await #expect(throws: CKError.self) { try await BoundedCloud(cloud: cloud).accountIdentifier() }
+        let error = await #expect(throws: CKError.self) { try await BoundedCloud(cloud: cloud).accountIdentifier() }
+        #expect(error?.code == .notAuthenticated)
         #expect(BoundedCloud.limit(bytes: 8 * 1_024 * 1_024) == .seconds(602))
         await cloud.holdNextProfileRead()
         await #expect(throws: DictationLibraryError.cloudFailure(domain: NSURLErrorDomain, code: NSURLErrorTimedOut)) {

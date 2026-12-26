@@ -75,7 +75,7 @@ enum RealtimeDictationSignal: Sendable {
 }
 
 final class RealtimeDictationInput: Sendable {
-    static let maximumPendingSeconds = 60
+    fileprivate static let maximumPendingSeconds = 60
 
     private enum Phase { case recording, finished, stopped }
 
@@ -104,10 +104,6 @@ final class RealtimeDictationInput: Sendable {
         self.bytesPerSecond = bytesPerSecond
         self.maximumPendingByteCount = maximumPendingByteCount
         self.signal = signal
-    }
-
-    var pendingByteCount: Int {
-        state.withLock { $0.pendingByteCount }
     }
 
     var hasFinished: Bool {

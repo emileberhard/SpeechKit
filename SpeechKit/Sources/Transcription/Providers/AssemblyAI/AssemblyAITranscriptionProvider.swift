@@ -47,7 +47,7 @@ public final class AssemblyAITranscriptionProvider: TranscriptionProvider {
 
     /// Universal-3.5 Pro accepts up to 1,000 keyterms of at most 6 words each;
     /// drop entries the API would reject.
-    static func compatibleKeyterms(from vocabulary: [String]) -> [String] {
+    private static func compatibleKeyterms(from vocabulary: [String]) -> [String] {
         Array(
             CustomVocabulary.normalized(vocabulary)
                 .filter { $0.split(separator: " ").count <= 6 }

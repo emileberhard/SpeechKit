@@ -18,7 +18,7 @@ import Testing
 
     private static func name(_ result: DictationResultVersion) -> String { DictationLibrarySchema.resultName(result.id) }
 
-    @Test func releasedDecodersReadMarkedResultsAndUnmarkedBytesStayIdentical() throws {
+    @Test func releasedDecodersReadMarkedResultsAndUnmarkedResultsOmitDelivery() throws {
         let stored = Data(#"{"captureID":"0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D","contextWasUsed":false,"createdAt":1800000000,"id":"1A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D","kind":"providerOutput","model":"model-a","parentResultID":null,"plan":{"archiveEnabled":true,"cleanupEnabled":true,"context":"chat","dictionary":["Example"],"effectiveModel":"model-a","languages":["sv","en"],"preferredModel":"model-a","providerOptions":{},"thinkingLevel":"low"},"text":"hello"}"#.utf8)
         let unmarked = try LibraryFiles.decode(DictationResultVersion.self, from: stored)
         #expect(unmarked.delivery == nil)
@@ -51,6 +51,7 @@ import Testing
         let names = await cloud.createdNames()
         #expect(names.first == Self.name(selected))
         #expect(names.last == DictationLibrarySchema.captureName(writer.id))
+        #expect(names.count > 2)
         #expect(names.dropFirst().dropLast().allSatisfy { $0.hasPrefix("original-") })
         #expect(await cloud.createAttempts.count { $0 == Self.name(selected) } == 1)
         #expect(try await store.status().pendingCaptureCount == 0)
@@ -79,7 +80,9 @@ import Testing
         let names = await cloud.createdNames()
         let capture = try #require(names.firstIndex(of: DictationLibrarySchema.captureName(writer.id)))
         #expect(Set(names[(capture + 1)...]) == Set(results.map(Self.name)))
-        #expect(names.firstIndex(of: Self.name(results[0]))! < names.firstIndex(of: Self.name(raw))!)
+        let selected = try #require(names.firstIndex(of: Self.name(results[0])))
+        let parent = try #require(names.firstIndex(of: Self.name(raw)))
+        #expect(selected < parent)
     }
 
     @Test func noRecoverableAudioMeansNoEarlyResult() async throws {
@@ -105,7 +108,7 @@ import Testing
         _ = try await writer.finish()
         await cloud.holdCreate(named: DictationLibrarySchema.chunkName(writer.id, index: 0))
         let pass = Task { try await store.publishPending() }
-        await cloud.waitUntilCreateHeld()
+        try await cloud.waitUntilCreateHeld()
 
         let selected = TestSupport.result(for: writer, text: "late selection", delivery: .selected)
         try await store.addResult(selected)
@@ -136,6 +139,7 @@ import Testing
         let reopened = try TestSupport.store(directory, cloud: cloud)
         _ = try await reopened.refresh()
         try await reopened.publishPending()
+        #expect(await cloud.createAttempts.count { $0 == Self.name(selected) } > 1)
         #expect(await cloud.createdNames().count { $0 == Self.name(selected) } == 1)
         #expect(try await reopened.status().pendingCaptureCount == 0)
     }
@@ -163,7 +167,7 @@ import Testing
         let selected = TestSupport.result(for: writer, text: "ready", delivery: .selected)
         await cloud.holdCreate(named: Self.name(selected))
         try await store.addResult(selected)
-        await cloud.waitUntilCreateHeld()
+        try await cloud.waitUntilCreateHeld()
         #expect(try await TestSupport.bounded { try await store.publishPending() }.pendingCaptureCount == 0)
         await cloud.releaseCreate()
         try await TestSupport.eventually { await cloud.createdNames().contains(Self.name(selected)) }
@@ -176,7 +180,9 @@ import Testing
         let status = try await TestSupport.bounded { try await store.publishPending() }
         #expect(status.failures.map(\.captureID) == [failing.id])
         await cloud.failCreates(CKError(.networkUnavailable))
-        await #expect(throws: DictationLibraryError.self) { try await TestSupport.bounded { try await store.publishPending() } }
+        await #expect(throws: DictationLibraryError.cloudFailure(domain: CKErrorDomain, code: CKError.networkUnavailable.rawValue)) {
+            try await TestSupport.bounded { try await store.publishPending() }
+        }
         #expect(await cloud.createAttempts.count { $0 == Self.name(selected) } == 1)
     }
 

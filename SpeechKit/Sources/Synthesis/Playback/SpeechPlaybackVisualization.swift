@@ -53,7 +53,14 @@ final class SpeechPlaybackAnalyzer {
     }
 
     private func normalizedLevel(samples: UnsafeBufferPointer<Float>) -> Float {
-        SpeechPlaybackLevelMeter.normalizedLevel(samples: samples)
+        guard let baseAddress = samples.baseAddress, !samples.isEmpty else { return 0 }
+
+        var rms: Float = 0
+        var peak: Float = 0
+        vDSP_rmsqv(baseAddress, 1, &rms, vDSP_Length(samples.count))
+        vDSP_maxmgv(baseAddress, 1, &peak, vDSP_Length(samples.count))
+
+        return min(1, (rms * 0.7 + peak * 0.3) * 2.5)
     }
 
     private func waveform(from samples: UnsafeBufferPointer<Float>) -> [Float] {

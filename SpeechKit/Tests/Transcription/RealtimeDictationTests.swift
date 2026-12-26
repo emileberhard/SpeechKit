@@ -95,9 +95,10 @@ struct RealtimeDictationTests {
     @Test func audioBeyondThePendingLimitFailsTheDictation() async throws {
         let session = ScriptedRealtimeSession(connect: .afterRelease, commit: .finalizes("never"))
         let dictation = RealtimeDictation(session: session)
+        await session.waitForConnectionAttempt()
         let second = Data(count: session.sampleRate * MemoryLayout<Int16>.size)
 
-        for _ in 0...RealtimeDictationInput.maximumPendingSeconds {
+        for _ in 0...60 {
             dictation.append(second)
         }
 
@@ -110,13 +111,15 @@ struct RealtimeDictationTests {
         let (signals, signal) = AsyncThrowingStream<RealtimeDictationSignal, Error>.makeStream()
         let input = RealtimeDictationInput(bytesPerSecond: 32_000, maximumPendingByteCount: 4, signal: signal)
 
-        input.append(Data(count: 2))
-        input.append(Data(count: 2))
-        input.append(Data(count: 2))
-        input.append(Data(count: 2))
+        for byte in UInt8(1)...4 {
+            input.append(Data([byte, 0]))
+        }
+        input.finish()
         signal.finish()
 
-        #expect(input.pendingByteCount == 4)
+        var accepted: [Data] = []
+        for await chunk in input.audio { accepted.append(chunk) }
+        #expect(accepted == [Data([1, 0]), Data([2, 0])])
         let rejection = await #expect(throws: RealtimeDictationError.self) {
             for try await _ in signals { Issue.record("Expected only the rejection") }
         }
@@ -148,7 +151,11 @@ struct RealtimeDictationTests {
 
         dictation.append(Data([0x01]))
 
-        await #expect(throws: SpeechKitError.self) { try await dictation.finish() }
+        let error = try await #require(throws: SpeechKitError.self) { try await dictation.finish() }
+        guard case .invalidRequest = error else {
+            Issue.record("Expected a partial sample rejection, got \(error)")
+            return
+        }
     }
 
     @Test func cancellingTheFinishThrowsCancellation() async throws {
@@ -181,6 +188,7 @@ struct RealtimeDictationTests {
         let session = ScriptedRealtimeSession(connect: .afterRelease, commit: .finalizes("never"))
         let dictation = RealtimeDictation(session: session)
         dictation.append(chunks[0])
+        await session.waitForConnectionAttempt()
 
         await dictation.cancel()
 
@@ -289,6 +297,7 @@ private actor ScriptedRealtimeSession: RealtimeTranscriptionSession {
     private(set) var sentChunks: [Data] = []
     private(set) var commitCount = 0
     private(set) var disconnectCount = 0
+    private let connecting = AsyncStream<Void>.makeStream()
     private var isConnectReleased = false
     private var connectWaiter: CheckedContinuation<Void, Never>?
     private let commits: AsyncStream<Void>
@@ -311,6 +320,7 @@ private actor ScriptedRealtimeSession: RealtimeTranscriptionSession {
         case .immediately:
             break
         case .afterRelease:
+            connecting.continuation.finish()
             if !isConnectReleased {
                 await withCheckedContinuation { connectWaiter = $0 }
             }
@@ -350,6 +360,10 @@ private actor ScriptedRealtimeSession: RealtimeTranscriptionSession {
         connectWaiter?.resume()
         connectWaiter = nil
         await feed.send(.success(nil))
+    }
+
+    func waitForConnectionAttempt() async {
+        for await _ in connecting.stream {}
     }
 
     func releaseConnect() {

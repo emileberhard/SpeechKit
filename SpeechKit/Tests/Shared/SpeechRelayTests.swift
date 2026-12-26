@@ -2,11 +2,10 @@ import CryptoKit
 import Foundation
 import Network
 import OSLog
-import Synchronization
 import Testing
 @testable import SpeechKit
 
-@Suite(.serialized, .timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(1)))
 struct SpeechRelayTests {
     @Test func rejectsRelayURLsAndTokensThatCannotBeSentSafely() {
         for url in [
@@ -67,112 +66,6 @@ struct SpeechRelayTests {
         let request = try await OpenAIRealtimeSession(configuration: .init(access: access)).makeWebSocketRequest()
 
         #expect(request.url?.absoluteString == "ws://gateway.internal.test:8787/speech/openai/v1/realtime?intent=transcription")
-    }
-
-    @Test func batchTranscriptionPostsToTheRelay() async throws {
-        let capture = RelayRequestCapture()
-        RelayMockURLProtocol.handlerStore.set { request in
-            capture.append(request)
-            return Self.response(for: request, body: Data(#"{"text":"Hej Stockholm."}"#.utf8))
-        }
-        defer { RelayMockURLProtocol.handlerStore.set(nil) }
-
-        let provider = OpenAITranscriptionProvider(
-            configuration: try .init(access: Self.relay("openai"), model: "gpt-4o-transcribe"),
-            session: Self.makeSession()
-        )
-        let result = try await provider.transcribe(Self.transcriptionRequest(fileExtension: "m4a"))
-
-        #expect(result.text == "Hej Stockholm.")
-        let request = try #require(capture.requests.first)
-        #expect(request.httpMethod == "POST")
-        #expect(request.url?.absoluteString == "https://gateway.test:8787/speech/openai/v1/audio/transcriptions")
-        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer rc1.installation")
-    }
-
-    @Test(arguments: [false, true])
-    func providersUseTheirAccessTransportAndShareItsSessions(router: Bool) async throws {
-        let capture = RelayRequestCapture()
-        RelayMockURLProtocol.handlerStore.set { request in
-            capture.append(request)
-            let body: String
-            if request.url?.path.hasSuffix(":generateContent") == true {
-                body = #"{"candidates":[{"content":{"parts":[{"text":"Hej Stockholm."}]}}]}"#
-            } else if request.url?.path.hasSuffix(":transcribe") == true {
-                body = #"{"combinedPhrases":[{"text":"Hej Stockholm."}]}"#
-            } else {
-                body = #"{"text":"Hej Stockholm."}"#
-            }
-            return Self.response(for: request, body: Data(body.utf8))
-        }
-        defer { RelayMockURLProtocol.handlerStore.set(nil) }
-        let transport = SpeechRelayTransport(
-            configure: { $0.protocolClasses = [RelayMockURLProtocol.self]; $0.waitsForConnectivity = false },
-            acceptsServerTrust: { _ in false }
-        )
-        func access(_ provider: String) throws -> SpeechProviderAccess {
-            if router {
-                return .router(try LLMRouter(origin: #require(URL(string: "https://router.test")), key: "llmr_test", transport: transport))
-            }
-            return .relay(try SpeechRelay(
-                baseURL: URL(string: "https://gateway.test:8787/speech/\(provider)")!,
-                bearerToken: "rc1.installation",
-                transport: transport
-            ))
-        }
-
-        let openAI = OpenAITranscriptionProvider(configuration: try .init(access: access("openai"), model: "gpt-4o-transcribe"))
-        let gemini = GeminiTranscriptionProvider(configuration: try .init(access: access("gemini")))
-        #expect(try await openAI.transcribe(Self.transcriptionRequest(fileExtension: "m4a")).text == "Hej Stockholm.")
-        #expect(try await gemini.transcribe(Self.transcriptionRequest(fileExtension: "wav")).text == "Hej Stockholm.")
-
-        let azureAccess = try access("azure")
-        let azure = AzureSpeechTranscriptionProvider(configuration: try .init(access: azureAccess))
-        #expect(try await azure.transcribe(Self.transcriptionRequest(fileExtension: "wav")).text == "Hej Stockholm.")
-        #expect(try azureAccess.azureSpeechRelay().transport === transport)
-        #expect(capture.requests.map { $0.url?.host } == Array(repeating: router ? "router.test" : "gateway.test", count: 3))
-        let relay = try access("openai")
-        #expect(SpeechKitURLSessionFactory.batchSession(for: relay).configuration.waitsForConnectivity == false)
-        #expect(SpeechKitURLSessionFactory.batchSession(for: relay) === SpeechKitURLSessionFactory.batchSession(for: relay))
-        #expect(SpeechKitURLSessionFactory.realtimeSession(for: relay) !== SpeechKitURLSessionFactory.batchSession(for: relay))
-    }
-
-    @Test(arguments: [
-        #"{"candidates":[{"content":{"parts":[{"text":"Hej"}]},"finishReason":"MAX_TOKENS"}]}"#,
-        #"{"candidates":[{"finishReason":"SAFETY"}]}"#,
-        #"{"promptFeedback":{"blockReason":"OTHER"}}"#,
-    ])
-    func geminiRepliesThatStoppedEarlyAreFailures(reply: String) async throws {
-        RelayMockURLProtocol.handlerStore.set { Self.response(for: $0, body: Data(reply.utf8)) }
-        defer { RelayMockURLProtocol.handlerStore.set(nil) }
-        let transport = SpeechRelayTransport(configure: { $0.protocolClasses = [RelayMockURLProtocol.self]; $0.waitsForConnectivity = false })
-        let relay = try SpeechRelay(baseURL: #require(URL(string: "https://gateway.test:8787/speech/gemini")), bearerToken: "rc1.installation", transport: transport)
-        let gemini = GeminiTranscriptionProvider(configuration: try .init(access: .relay(relay)))
-        await #expect(throws: SpeechKitError.self) { try await gemini.transcribe(Self.transcriptionRequest(fileExtension: "wav")) }
-    }
-
-    @Test func azureRelayCarriesNoResourceEndpointOrSubscriptionKey() async throws {
-        let capture = RelayRequestCapture()
-        RelayMockURLProtocol.handlerStore.set { request in
-            capture.append(request)
-            return Self.response(for: request, body: Data(#"{"combinedPhrases":[{"text":"Hej Stockholm."}]}"#.utf8))
-        }
-        defer { RelayMockURLProtocol.handlerStore.set(nil) }
-
-        let provider = AzureSpeechTranscriptionProvider(
-            configuration: try .init(access: .relay(Self.speechRelay("azure"))),
-            session: Self.makeSession()
-        )
-        let result = try await provider.transcribe(Self.transcriptionRequest(fileExtension: "wav"))
-
-        #expect(result.text == "Hej Stockholm.")
-        let request = try #require(capture.requests.first)
-        #expect(
-            request.url?.absoluteString
-                == "https://gateway.test:8787/speech/azure/speechtotext/transcriptions:transcribe?api-version=2025-10-15"
-        )
-        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer rc1.installation")
-        #expect(request.value(forHTTPHeaderField: "Ocp-Apim-Subscription-Key") == nil)
     }
 
     @Test func disconnectingCannotEndTheNextStream() async throws {
@@ -253,55 +146,6 @@ struct SpeechRelayTests {
         }
     }
 
-    @Test func relayMarkedHTTPRejectionsBecomeTypedRelayErrors() async throws {
-        RelayMockURLProtocol.handlerStore.set { request in
-            Self.relayRejection(for: request, kind: "capacity", status: 429)
-        }
-        defer { RelayMockURLProtocol.handlerStore.set(nil) }
-
-        let relayed = try await #require(throws: SpeechKitError.self) {
-            _ = try await OpenAITranscriptionProvider(
-                configuration: try .init(access: Self.relay("openai"), model: "gpt-4o-transcribe"),
-                session: Self.makeSession()
-            ).transcribe(Self.transcriptionRequest(fileExtension: "m4a"))
-        }
-        guard case .relayRejected("capacity") = relayed else {
-            Issue.record("Expected the relay rejection, got \(relayed)")
-            return
-        }
-
-        let routed = try await #require(throws: SpeechKitError.self) {
-            _ = try await OpenAITranscriptionProvider(
-                configuration: try .init(access: .testRouter(), model: "gpt-4o-transcribe"),
-                session: Self.makeSession()
-            ).transcribe(Self.transcriptionRequest(fileExtension: "m4a"))
-        }
-        guard case .httpFailure(429, _) = routed else {
-            Issue.record("A router request must not read relay markers, got \(routed)")
-            return
-        }
-    }
-
-    @Test func azureProgressiveUploadReportsRelayRejectionsAndKeepsProviderTextOut() async throws {
-        RelayMockURLProtocol.handlerStore.set { request in
-            Self.relayRejection(for: request, kind: "requestTooLarge", status: 413)
-        }
-        defer { RelayMockURLProtocol.handlerStore.set(nil) }
-
-        let relayed = try await Self.progressiveFailure(access: .relay(Self.speechRelay("azure")))
-        guard case .relayRejected("requestTooLarge") = relayed else {
-            Issue.record("Expected the relay rejection, got \(relayed)")
-            return
-        }
-
-        let routed = try await Self.progressiveFailure(access: .testRouter())
-        guard case .httpFailure(413, let body) = routed else {
-            Issue.record("A router upload must not read relay markers, got \(routed)")
-            return
-        }
-        #expect(!body.contains("sensitive"))
-    }
-
     private static func speechRelay(_ provider: String) throws -> SpeechRelay {
         try SpeechRelay(
             baseURL: URL(string: "https://gateway.test:8787/speech/\(provider)")!,
@@ -321,19 +165,6 @@ struct SpeechRelayTests {
             .value
     }
 
-    private static func transcriptionRequest(fileExtension: String) throws -> TranscriptionRequest {
-        TranscriptionRequest(
-            audio: try TranscriptionAudio(
-                data: Data([0x01, 0x02]),
-                fileName: "recording.\(fileExtension)",
-                mimeType: "audio/\(fileExtension)",
-                fileExtension: fileExtension
-            ),
-            languageHints: [],
-            customVocabulary: []
-        )
-    }
-
     private static func webSocketFailure(
         relay: SpeechRelay?,
         respond: @escaping @Sendable (String) -> Data
@@ -346,30 +177,6 @@ struct SpeechRelayTests {
             let stream = try await connection.connect(request: URLRequest(url: URL(string: "ws://127.0.0.1:\(port)/")!))
             for try await _ in stream {}
         }
-    }
-
-    private static func progressiveFailure(access: SpeechProviderAccess) async throws -> SpeechKitError {
-        let provider = AzureSpeechTranscriptionProvider(
-            configuration: try .init(access: access),
-            session: makeSession()
-        )
-        let session = try await provider.startProgressiveTranscription(.init())
-        return try await #require(throws: SpeechKitError.self) {
-            try await session.appendAudio(Data(count: 3_200))
-            _ = try await session.finish()
-        }
-    }
-
-    private static func relayRejection(for request: URLRequest, kind: String, status: Int) -> (HTTPURLResponse, Data) {
-        (
-            HTTPURLResponse(
-                url: request.url!,
-                statusCode: status,
-                httpVersion: "HTTP/1.1",
-                headerFields: ["X-Speech-Relay-Rejection": kind, "Content-Type": "application/json"]
-            )!,
-            Data(#"{"error":"sensitive request text"}"#.utf8)
-        )
     }
 
     private static func webSocketConnection(relay: SpeechRelay?) -> RealtimeWebSocketConnection<Data> {
@@ -405,15 +212,138 @@ struct SpeechRelayTests {
         let payload = Data([UInt8(code >> 8), UInt8(code & 0xFF)]) + Data(reason.utf8)
         return Data([0x88, UInt8(payload.count)]) + payload
     }
+}
 
-    private static func makeSession() -> URLSession {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [RelayMockURLProtocol.self]
-        return URLSession(configuration: configuration)
+extension ProviderHTTPTests {
+    @Test(arguments: [false, true])
+    func providersUseTheirAccessTransportAndShareItsSessions(router: Bool) async throws {
+        respond { request, _ in
+            let body: String
+            if request.url?.path.hasSuffix(":generateContent") == true {
+                body = #"{"candidates":[{"content":{"parts":[{"text":"Hej Stockholm."}]}}]}"#
+            } else if request.url?.path.hasSuffix(":transcribe") == true {
+                body = #"{"combinedPhrases":[{"text":"Hej Stockholm."}]}"#
+            } else {
+                body = #"{"text":"Hej Stockholm."}"#
+            }
+            return Self.response(for: request, body: Data(body.utf8))
+        }
+        func access(_ provider: String) throws -> SpeechProviderAccess {
+            try router ? routerAccess() : relayAccess(provider)
+        }
+
+        let openAI = OpenAITranscriptionProvider(configuration: try .init(access: access("openai"), model: "gpt-4o-transcribe"))
+        let gemini = GeminiTranscriptionProvider(configuration: try .init(access: access("gemini")))
+        #expect(try await openAI.transcribe(Self.transcriptionRequest(fileExtension: "m4a")).text == "Hej Stockholm.")
+        #expect(try await gemini.transcribe(Self.transcriptionRequest(fileExtension: "wav")).text == "Hej Stockholm.")
+
+        let azureAccess = try access("azure")
+        let azure = AzureSpeechTranscriptionProvider(configuration: try .init(access: azureAccess))
+        #expect(try await azure.transcribe(Self.transcriptionRequest(fileExtension: "wav")).text == "Hej Stockholm.")
+        #expect(try azureAccess.azureSpeechRelay().transport === transport)
+        try #require(requests.count == 3)
+        if router {
+            #expect(requests.allSatisfy { $0.url?.host == "router.test" })
+        } else {
+            #expect(requests.map(\.url?.absoluteString) == [
+                "https://gateway.test:8787/speech/openai/v1/audio/transcriptions",
+                "https://gateway.test:8787/speech/gemini/v1beta/models/gemini-3.5-flash:generateContent",
+                "https://gateway.test:8787/speech/azure/speechtotext/transcriptions:transcribe?api-version=2025-10-15",
+            ])
+            for request in requests {
+                #expect(request.httpMethod == "POST")
+                #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer rc1.installation")
+                #expect(request.value(forHTTPHeaderField: "Ocp-Apim-Subscription-Key") == nil)
+            }
+        }
+        let relay = try access("openai")
+        #expect(SpeechKitURLSessionFactory.batchSession(for: relay).configuration.waitsForConnectivity == false)
+        #expect(SpeechKitURLSessionFactory.batchSession(for: relay) === SpeechKitURLSessionFactory.batchSession(for: relay))
+        #expect(SpeechKitURLSessionFactory.realtimeSession(for: relay) !== SpeechKitURLSessionFactory.batchSession(for: relay))
     }
 
-    private static func response(for request: URLRequest, body: Data) -> (HTTPURLResponse, Data) {
-        (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [:])!, body)
+    @Test(arguments: [
+        #"{"candidates":[{"content":{"parts":[{"text":"Hej"}]},"finishReason":"MAX_TOKENS"}]}"#,
+        #"{"candidates":[{"finishReason":"SAFETY"}]}"#,
+        #"{"promptFeedback":{"blockReason":"OTHER"}}"#,
+    ])
+    func geminiRepliesThatStoppedEarlyAreFailures(reply: String) async throws {
+        respond { request, _ in Self.response(for: request, body: Data(reply.utf8)) }
+        let gemini = GeminiTranscriptionProvider(configuration: try .init(access: relayAccess("gemini")))
+        let request = try Self.transcriptionRequest(fileExtension: "wav")
+        let error = try await #require(throws: SpeechKitError.self) { try await gemini.transcribe(request) }
+        guard case .providerFailure = error else {
+            Issue.record("Expected an incomplete reply, got \(error)")
+            return
+        }
+    }
+
+    @Test func relayMarkedHTTPRejectionsBecomeTypedRelayErrors() async throws {
+        respond { request, _ in
+            Self.relayRejection(for: request, kind: "capacity", status: 429)
+        }
+
+        let relayed = try await #require(throws: SpeechKitError.self) {
+            _ = try await OpenAITranscriptionProvider(
+                configuration: try .init(access: relayAccess("openai"), model: "gpt-4o-transcribe")
+            ).transcribe(Self.transcriptionRequest(fileExtension: "m4a"))
+        }
+        guard case .relayRejected("capacity") = relayed else {
+            Issue.record("Expected the relay rejection, got \(relayed)")
+            return
+        }
+
+        let routed = try await #require(throws: SpeechKitError.self) {
+            _ = try await OpenAITranscriptionProvider(
+                configuration: try .init(access: routerAccess(), model: "gpt-4o-transcribe")
+            ).transcribe(Self.transcriptionRequest(fileExtension: "m4a"))
+        }
+        guard case .httpFailure(429, _) = routed else {
+            Issue.record("A router request must not read relay markers, got \(routed)")
+            return
+        }
+    }
+
+    @Test func azureProgressiveUploadReportsRelayRejectionsAndKeepsProviderTextOut() async throws {
+        respond { request, _ in
+            Self.relayRejection(for: request, kind: "requestTooLarge", status: 413)
+        }
+
+        let relayed = try await Self.progressiveFailure(access: relayAccess("azure"))
+        guard case .relayRejected("requestTooLarge") = relayed else {
+            Issue.record("Expected the relay rejection, got \(relayed)")
+            return
+        }
+
+        let routed = try await Self.progressiveFailure(access: routerAccess())
+        guard case .httpFailure(413, let body) = routed else {
+            Issue.record("A router upload must not read relay markers, got \(routed)")
+            return
+        }
+        #expect(!body.contains("sensitive"))
+    }
+
+    private static func progressiveFailure(access: SpeechProviderAccess) async throws -> SpeechKitError {
+        let provider = AzureSpeechTranscriptionProvider(
+            configuration: try .init(access: access)
+        )
+        let session = try await provider.startProgressiveTranscription(.init())
+        return try await #require(throws: SpeechKitError.self) {
+            try await session.appendAudio(Data(count: 3_200))
+            _ = try await session.finish()
+        }
+    }
+
+    private static func relayRejection(for request: URLRequest, kind: String, status: Int) -> (HTTPURLResponse, Data) {
+        (
+            HTTPURLResponse(
+                url: request.url!,
+                statusCode: status,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["X-Speech-Relay-Rejection": kind, "Content-Type": "application/json"]
+            )!,
+            Data(#"{"error":"sensitive request text"}"#.utf8)
+        )
     }
 }
 
@@ -458,53 +388,5 @@ private final class OneShotWebSocketServer: @unchecked Sendable {
 
     func stop() {
         listener.cancel()
-    }
-}
-
-private final class RelayMockURLProtocol: URLProtocol, @unchecked Sendable {
-    typealias Handler = @Sendable (URLRequest) throws -> (HTTPURLResponse, Data)
-    static let handlerStore = RelayHandlerStore()
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        do {
-            guard let handler = Self.handlerStore.get() else {
-                throw SpeechKitError.invalidConfiguration("Missing test URL handler")
-            }
-            let (response, data) = try handler(request)
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: data)
-            client?.urlProtocolDidFinishLoading(self)
-        } catch {
-            client?.urlProtocol(self, didFailWithError: error)
-        }
-    }
-
-    override func stopLoading() {}
-}
-
-private final class RelayHandlerStore: Sendable {
-    private let handler = Mutex<RelayMockURLProtocol.Handler?>(nil)
-
-    func set(_ handler: RelayMockURLProtocol.Handler?) {
-        self.handler.withLock { $0 = handler }
-    }
-
-    func get() -> RelayMockURLProtocol.Handler? {
-        handler.withLock { $0 }
-    }
-}
-
-private final class RelayRequestCapture: Sendable {
-    private let storage = Mutex<[URLRequest]>([])
-
-    var requests: [URLRequest] {
-        storage.withLock { $0 }
-    }
-
-    func append(_ request: URLRequest) {
-        storage.withLock { $0.append(request) }
     }
 }

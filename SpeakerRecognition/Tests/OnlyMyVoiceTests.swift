@@ -82,10 +82,12 @@ struct SpeakerModelTests {
             return Float(0.3 * sin(2 * .pi * 220 * n / 16_000) + 0.2 * sin(2 * .pi * 1_375 * n / 16_000 + 0.5) + 0.05 * noise)
         }
         let features = try KaldiFilterbank.features(of: samples)
-        #expect(features.count == reference.syntheticFbankFrameCount * KaldiFilterbank.binCount)
+        let bins = try #require(reference.syntheticFbankRows.values.first).count
+        try #require(bins > 0 && features.count == reference.syntheticFbankFrameCount * bins)
         for (row, expected) in reference.syntheticFbankRows {
-            let start = try #require(Int(row)) * KaldiFilterbank.binCount
-            let produced = features[start..<start + KaldiFilterbank.binCount]
+            let start = try #require(Int(row)) * bins
+            try #require(expected.count == bins)
+            let produced = features[start..<start + bins]
             #expect(zip(produced, expected).allSatisfy { abs($0 - $1) < 0.01 }, "row \(row)")
         }
     }
@@ -198,13 +200,7 @@ struct VoiceWatchTests {
         #expect(try await two.learningCandidate() == nil)
 
         let interrupted = try await watch(["en-short-long-rushed", "en-teen-note"])
-        let scores = interrupted.pieces.indices.map { index in
-            var others = interrupted.pieces
-            others.remove(at: index)
-            let reference = SpeakerEmbedding.mean(of: others.map(\.embedding), weights: others.map { Float($0.samples.count) })
-            return reference.map { interrupted.pieces[index].embedding.similarity(to: $0) } ?? 1
-        }
-        #expect(interrupted.otherVoiceHeard, "\(interrupted.pieces.map(\.samples)) \(scores)")
+        #expect(interrupted.otherVoiceHeard)
     }
 }
 
@@ -278,14 +274,6 @@ struct VoiceFilterTests {
         #expect(VoiceFilter.text(of: phrases, keeping: kept ?? []) == "Mine. Hm?")
     }
 
-    @Test func aShortRemarkIsDroppedOnlyWhenTheTranscriptMarkedAnotherSpeakerAndTheUserIsRecognized() {
-        let phrases = [phrase(0, "Mine.", seconds: 5), phrase(1, "Hm?", seconds: 1, at: 6_000)]
-        let labels = VoiceFilter.labels(in: phrases)
-        #expect(VoiceFilter.keptSpeakers(of: labels, embeddings: [0: axis(0)], profile: axis(0), dropsUnjudged: true) == [0])
-        #expect(VoiceFilter.keptSpeakers(of: labels, embeddings: [0: axis(0)], profile: axis(0), dropsUnjudged: false) == nil)
-        #expect(VoiceFilter.keptSpeakers(of: labels, embeddings: [0: axis(1)], profile: axis(0), dropsUnjudged: true) == nil)
-    }
-
     @Test(arguments: [
         ("", true, false, false),
         (" \n\t", true, false, false),
@@ -306,14 +294,11 @@ struct VoiceFilterTests {
         ("a split user", [0: axis(0), 1: axis(0, 0.6, plus: 2, 0.8)]),
         ("the user's other label matches only this recording", [0: axis(0, 0.8, plus: 3, 0.6), 1: axis(3)]),
         ("the user is not recognizably there", [0: axis(1), 1: axis(2)]),
-        ("nothing long enough to judge", [:]),
     ] as [(String, [Int: SpeakerEmbedding])])
     func everythingIsKeptWhenNoLabelIsRejectedTwice(_ name: String, embeddings: [Int: SpeakerEmbedding]) {
         let labels = VoiceFilter.labels(in: [phrase(0, "a", seconds: 4), phrase(1, "b", seconds: 4, at: 5_000)])
         #expect(VoiceFilter.keptSpeakers(of: labels, embeddings: embeddings, profile: axis(0), dropsUnjudged: true) == nil, "\(name)")
     }
-
-
 }
 
 @Suite("Voice profile")

@@ -28,6 +28,7 @@ actor FakeCloud: LibraryCloud {
     private var accountFailure: CKError?
     private var recordFailures: [String: CKError] = [:]
     private var heldNames: Set<String> = []
+    private let held = AsyncStream<String>.makeStream()
     private var heldCreates: [String: CheckedContinuation<Void, Never>] = [:]
     let pageSize = 2
 
@@ -73,8 +74,14 @@ actor FakeCloud: LibraryCloud {
     func releaseProfileRead() { heldProfileRead?.resume(); heldProfileRead = nil }
 
     func holdCreate(named name: String) { heldNames.insert(name) }
-    func waitUntilCreateHeld(named name: String? = nil) async {
-        while name.map({ heldCreates[$0] == nil }) ?? heldCreates.isEmpty { try? await Task.sleep(for: .milliseconds(1)) }
+    func waitUntilCreateHeld(named name: String? = nil) async throws {
+        if name.map({ heldCreates[$0] != nil }) ?? !heldCreates.isEmpty { return }
+        let stream = held.stream
+        try await TestSupport.bounded {
+            for await created in stream where name == nil || name == created {
+                if await self.heldCreates[created] != nil { return }
+            }
+        }
     }
     func releaseCreate(named name: String? = nil) {
         for held in name.map({ [$0] }) ?? Array(heldCreates.keys) { heldCreates.removeValue(forKey: held)?.resume() }
@@ -85,7 +92,10 @@ actor FakeCloud: LibraryCloud {
     func create(_ records: [CKRecord]) async throws {
         let names = records.map(\.recordID.recordName)
         for name in names where heldNames.remove(name) != nil {
-            await withCheckedContinuation { heldCreates[name] = $0 }
+            await withCheckedContinuation {
+                heldCreates[name] = $0
+                held.continuation.yield(name)
+            }
         }
         createCount += 1
         createAttempts += names
@@ -251,30 +261,30 @@ enum TestSupport {
 }
 
 final class ManualSleeper: Sendable {
-    private let state = Mutex<(requests: [Duration], released: Int)>(([], 0))
+    private let state = Mutex<(requests: [Duration], pending: [AsyncStream<Void>.Continuation])>(([], []))
 
     var requests: [Duration] { state.withLock { $0.requests } }
 
     func sleep(_ delay: Duration) async throws {
-        let ticket = state.withLock { state in
-            state.requests.append(delay)
-            return state.requests.count
+        let gate = AsyncStream<Void>.makeStream()
+        state.withLock {
+            $0.requests.append(delay)
+            $0.pending.append(gate.continuation)
         }
-        while state.withLock({ $0.released < ticket }) {
-            try await Task.sleep(for: .milliseconds(1))
-        }
+        for await _ in gate.stream {}
+        try Task.checkCancellation()
     }
 
     func releaseAll() {
-        state.withLock { $0.released = $0.requests.count }
+        let pending = state.withLock { state in
+            defer { state.pending.removeAll() }
+            return state.pending
+        }
+        for gate in pending { gate.finish() }
     }
 
     func waitForRequests(_ count: Int) async throws -> [Duration] {
-        let deadline = ContinuousClock.now + .seconds(10)
-        while requests.count < count {
-            guard ContinuousClock.now < deadline else { throw CancellationError() }
-            try await Task.sleep(for: .milliseconds(1))
-        }
+        try await TestSupport.eventually { requests.count >= count }
         return requests
     }
 }
