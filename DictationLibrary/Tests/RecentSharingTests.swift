@@ -28,7 +28,9 @@ import Testing
         }
 
         func reopenedReader() throws -> DictationLibraryStore {
-            try Self.store(directory.appending(path: "mumla"), source: "mumla", cloud: cloud, sharing: .reader(groupIdentifier: group, environment: "Development"), container: container)
+            let snapshot = directory.appending(path: "reopened")
+            try FileManager.default.copyItem(at: directory.appending(path: "mumla"), to: snapshot)
+            return try Self.store(snapshot, source: "mumla", cloud: cloud, sharing: .reader(groupIdentifier: group, environment: "Development"), container: container)
         }
 
         func lease() async throws -> DictationAccountSession { try #require(await reader.confirmedSession()) }

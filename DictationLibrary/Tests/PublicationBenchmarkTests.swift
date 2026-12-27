@@ -21,6 +21,7 @@ struct PublicationBenchmarkTests {
         var firstUseWait: [Duration] = []
         var publication: [Duration] = []
         var publicationWait: [Duration] = []
+        _ = consume seeding
         for _ in 0..<15 {
             let store = try await TestSupport.verifiedStore(directory, cloud: cloud, capacity: capacity)
             let cold = try await Self.measure(store) { _ = try await store.recoverInterruptedCaptures() }

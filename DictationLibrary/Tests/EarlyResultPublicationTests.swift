@@ -136,6 +136,7 @@ import Testing
         try await TestSupport.eventually { await cloud.createAttempts.contains(Self.name(selected)) }
         _ = try await writer.finish()
 
+        _ = consume store
         let reopened = try TestSupport.store(directory, cloud: cloud)
         _ = try await reopened.refresh()
         try await reopened.publishPending()

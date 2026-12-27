@@ -46,6 +46,7 @@ import Testing
         let created = await cloud.createCount
 
         _ = try await store.publishPending()
+        _ = consume store
         let reopened = try await TestSupport.verifiedStore(library, cloud: cloud)
         _ = try await reopened.publishPending()
         #expect(await cloud.createCount == created)
@@ -64,6 +65,7 @@ import Testing
         let before = try await TestSupport.capture(store: first, plan: Self.unverifiedPlan())
 
         await cloud.setAccount("account-b")
+        _ = consume first
         let relaunched = try await TestSupport.verifiedStore(directory, cloud: cloud)
         #expect(relaunched.accountSession()?.accountIdentifier == "account-b")
         let account = try LibraryFiles.read(VerifiedAccount.self, at: LibraryFiles(root: directory).root.appending(path: "account.json"))
@@ -94,6 +96,7 @@ import Testing
 
         await cloud.setAccount(nil)
         await #expect(throws: DictationLibraryError.accountUnavailable) { try await store.refresh() }
+        _ = consume store
         let relaunched = try TestSupport.store(directory, cloud: cloud)
         await #expect(throws: DictationLibraryError.accountUnavailable) { try await relaunched.makePlan(context: .prose, capabilities: TestSupport.capabilities()) }
         #expect(try await relaunched.ownership(ofCapture: underA.id) == .held)

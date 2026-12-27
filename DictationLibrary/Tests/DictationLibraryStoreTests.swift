@@ -20,6 +20,7 @@ import Testing
         await cloud.releaseProfileRead()
         #expect(try await refresh.value?.profile == updated)
         #expect(try await store.makePlan(context: .chat, capabilities: TestSupport.capabilities()).effectiveModel == "model-b")
+        _ = consume store
         let restarted = try TestSupport.store(directory, cloud: cloud)
         await cloud.failProfile(true)
         #expect(try await restarted.refresh()?.profile == updated)
@@ -154,12 +155,14 @@ import Testing
         try await store.publishPending()
         #expect(await cloud.createCount == firstCreates)
 
+        _ = consume store
         let restarted = try await TestSupport.verifiedStore(directory, cloud: cloud)
         try await restarted.publishPending()
         #expect(await cloud.createCount == firstCreates)
         #expect(await cloud.records.keys.sorted() == firstNames)
 
         try FileManager.default.removeItem(at: directory.appending(path: LibraryFiles(root: directory).partition("account-a").lastPathComponent).appending(path: "\(capture.id.uuidString)/published.json"))
+        _ = consume restarted
         let replay = try await TestSupport.verifiedStore(directory, cloud: cloud)
         let status = try await replay.publishPending()
         #expect(status.pendingCaptureCount == 0 && status.failures.isEmpty)
@@ -196,10 +199,16 @@ import Testing
             writer?.append(audio)
             writer?.append(audio)
             id = try #require(writer?.id)
+            #expect(throws: POSIXError(.EWOULDBLOCK)) {
+                _ = try TestSupport.store(directory, cloud: cloud)
+            }
             writer = nil
         }
         let restarted = try await TestSupport.verifiedStore(directory, cloud: cloud)
-        let recovered = try await restarted.recoverInterruptedCaptures()
+        async let first = restarted.recoverInterruptedCaptures()
+        async let second = restarted.recoverInterruptedCaptures()
+        let recovered = try await first + second
+        #expect(recovered.count == 1)
         let capture = try #require(recovered.first)
         #expect(capture.id == id)
         #expect(capture.interrupted)
@@ -291,6 +300,42 @@ import Testing
         }
     }
 
+    @Test(arguments: [44_100, 48_000])
+    func aLongOriginalIsChargedForItsEncodedSize(_ rate: Int) async throws {
+        let directory = try TestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cloud = FakeCloud(profile: TestSupport.profile)
+        let store = try await TestSupport.verifiedStore(directory, cloud: cloud)
+        let plan = try await store.makePlan(context: .chat, capabilities: TestSupport.capabilities())
+        let writer = try await store.beginCapture(plan: plan)
+        let audio = TestSupport.buffer(seconds: 0.02, sampleRate: Double(rate))
+        let channel = try #require(audio.floatChannelData?[0])
+        for i in 0..<Int(audio.frameLength) { channel[i] = 0.4 * sin(Float(i) * 0.05) }
+        try writer.configure(format: audio.format)
+        for _ in 0..<6_000 { writer.append(audio) }
+        let capture = try await writer.finish()
+        let bytes = try Data(contentsOf: writer.originalURL)
+        #expect(capture.originalByteCount == Int64(bytes.count))
+        #expect(capture.originalSHA256 == LibraryFiles.hash(bytes))
+        #expect(try await store.status().usedBytes == LibraryFiles(root: directory).usedBytes())
+    }
+
+    @Test func aFullEncoderReleasesItsReservationAndLeavesTheJournal() throws {
+        let directory = try TestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appending(path: "audio.pcm")
+        let destination = directory.appending(path: "original.caf")
+        let pcm = Data(repeating: 3, count: 96_000)
+        try pcm.write(to: source)
+        let capacity = LibraryCapacity(limit: 512)
+        #expect(throws: DictationLibraryError.self) {
+            try OpusOriginal.seal(pcm: source, sampleRate: 48_000, destination: destination, capacity: capacity)
+        }
+        #expect(capacity.usedBytes == 0)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["audio.pcm"])
+        #expect(try Data(contentsOf: source) == pcm)
+    }
+
     @Test func capacityNeverEvictsUnpublishedOriginals() async throws {
         let directory = try TestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -329,6 +374,7 @@ import Testing
         let capture = try await TestSupport.capture(store: roomy, plan: roomy.makePlan(context: .prose, capabilities: TestSupport.capabilities()))
         let before = try await roomy.publishPending()
 
+        _ = consume roomy
         let store = try await TestSupport.verifiedStore(directory, cloud: cloud, capacity: before.usedBytes)
         let after = try await store.publishPending()
         #expect(after.usedBytes < before.usedBytes)
@@ -349,6 +395,7 @@ import Testing
         let otherCloud = FakeCloud(account: "account-b", profile: TestSupport.profile)
         let other = try await TestSupport.verifiedStore(directory, cloud: otherCloud)
         let held = try await TestSupport.capture(store: other, plan: other.makePlan(context: .prose, capabilities: TestSupport.capabilities()))
+        _ = consume other
         let roomy = try await TestSupport.verifiedStore(directory, cloud: cloud)
         let plan = try await roomy.makePlan(context: .prose, capabilities: TestSupport.capabilities())
         let oldest = try await TestSupport.capture(store: roomy, plan: plan)
@@ -360,6 +407,7 @@ import Testing
         #expect(uploaded.heldCaptureCount == 1)
 
         let limit = 2 * (uploaded.usedBytes - oldestBytes + 4_096)
+        _ = consume roomy
         let tight = try await TestSupport.verifiedStore(directory, cloud: cloud, capacity: limit)
         let status = try await tight.publishPending()
         #expect(status.usedBytes <= limit / 2)
@@ -382,6 +430,7 @@ import Testing
         let pending = try await TestSupport.capture(store: roomy, plan: plan)
 
         let limit = try await roomy.status().usedBytes / 2
+        _ = consume roomy
         let tight = try await TestSupport.verifiedStore(directory, cloud: cloud, capacity: limit)
         await cloud.failCreate(named: DictationLibrarySchema.captureName(pending.id), with: CKError(.invalidArguments))
         let status = try await tight.publishPending()
@@ -403,6 +452,7 @@ import Testing
         let uploaded = try await roomy.publishPending()
 
         await cloud.removeRecord(named: DictationLibrarySchema.chunkName(lost.id, index: 0))
+        _ = consume roomy
         let full = try await TestSupport.verifiedStore(directory, cloud: cloud, capacity: uploaded.usedBytes)
         let status = try await full.publishPending()
         #expect(status.failures.map(\.captureID) == [lost.id])
@@ -422,6 +472,7 @@ import Testing
         let uploaded = try await roomy.publishPending()
 
         await cloud.failMissingCheck(true)
+        _ = consume roomy
         let full = try await TestSupport.verifiedStore(directory, cloud: cloud, capacity: uploaded.usedBytes)
         await #expect(throws: DictationLibraryError.cloudFailure(domain: CKErrorDomain, code: CKError.serviceUnavailable.rawValue)) { try await full.publishPending() }
         #expect(try await full.status().failures.isEmpty)
@@ -444,7 +495,9 @@ import Testing
         try await roomy.publishPending()
         let pending = try await TestSupport.capture(store: roomy, plan: plan)
 
-        let tight = try await TestSupport.verifiedStore(directory, cloud: cloud, capacity: roomy.status().usedBytes + 4_096)
+        let limit = try await roomy.status().usedBytes + 4_096
+        _ = consume roomy
+        let tight = try await TestSupport.verifiedStore(directory, cloud: cloud, capacity: limit)
         await cloud.holdCreate(named: DictationLibrarySchema.captureName(pending.id))
         let publication = Task { try await tight.publishPending() }
         try await cloud.waitUntilCreateHeld()
@@ -497,6 +550,7 @@ import Testing
         let files = LibraryFiles(root: directory)
         let target = files.folder(capture.id, account: "account-a")
         try FileManager.default.moveItem(at: files.folder(capture.id, account: nil), to: target)
+        _ = consume store
         let restarted = try await TestSupport.verifiedStore(directory, cloud: cloud)
         try await restarted.publishPending()
         #expect(try await restarted.ownership(ofCapture: capture.id) == .current)
@@ -513,6 +567,7 @@ import Testing
         let badFolder = LibraryFiles(root: directory).folder(badID, account: "account-a")
         try FileManager.default.createDirectory(at: badFolder, withIntermediateDirectories: true)
         try Data("invalid".utf8).write(to: badFolder.appending(path: "capture.json"))
+        _ = consume store
         let restarted = try await TestSupport.verifiedStore(directory, cloud: cloud)
         _ = try await restarted.recoverInterruptedCaptures()
         try await restarted.publishPending()
@@ -536,6 +591,7 @@ import Testing
         try FileManager.default.removeItem(at: folder.appending(path: "original.caf"))
         try Data("already acknowledged".utf8).write(to: folder.appending(path: "results/\(result.id.uuidString).json"))
 
+        _ = consume store
         let restarted = try await TestSupport.verifiedStore(directory, cloud: cloud)
         let published = try await restarted.publishPending()
         #expect(published.pendingCaptureCount == 0)
@@ -634,6 +690,7 @@ import Testing
         let unchanged = try await store.publishPending()
         #expect(unchanged.pendingCaptureCount == 0)
         #expect(unchanged.failures.isEmpty)
+        _ = consume store
         let reopened = try await TestSupport.verifiedStore(directory, cloud: cloud)
         #expect(try await reopened.publishPending().failures.map(\.captureID) == [capture.id])
 
@@ -674,6 +731,7 @@ import Testing
         #expect(!receipts.contains(names[2]))
         #expect(await cloud.records.keys.contains(names[2]) == false)
 
+        _ = consume store
         let reopened = try TestSupport.store(directory, cloud: cloud, chunkBytes: chunkBytes)
         _ = try await reopened.refresh()
         let resumed = try await reopened.publishPending()
@@ -703,6 +761,7 @@ import Testing
         capture.originalByteCount = nil
         let validManifest = try LibraryFiles.encode(capture)
         try Data("invalid".utf8).write(to: manifest)
+        _ = consume store
         let restarted = try await TestSupport.verifiedStore(directory, cloud: cloud)
         #expect(try await restarted.recoverInterruptedCaptures().isEmpty)
         #expect(try await restarted.status().failures.map(\.captureID) == [capture.id])

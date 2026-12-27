@@ -62,6 +62,7 @@ import Testing
         #expect(try await store.ownership(ofCapture: capture.id) == .held)
         let underB = try await store.publishPending()
         #expect(underB.failures.isEmpty)
+        _ = consume store
         store = try await TestSupport.verifiedStore(library, cloud: cloud, capacity: underB.usedBytes)
         try await store.publishPending()
         #expect(await cloud.createAttempts.isEmpty)

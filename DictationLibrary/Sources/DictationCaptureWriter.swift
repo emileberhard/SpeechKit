@@ -98,6 +98,7 @@ public final class DictationCaptureWriter: Sendable {
         var byteCount: Int64 = 0
         var journalMetadataBytes: Int64 = 0
         var failure: (any Error)?
+        var ownership: FileHandle?
         var phase = Phase.recording
     }
 
@@ -109,14 +110,14 @@ public final class DictationCaptureWriter: Sendable {
     private let state: Mutex<State>
     private let sealed: @Sendable (UUID) -> Void
 
-    init(capture: DictationCapture, folder: URL, capacity: LibraryCapacity, sealed: @escaping @Sendable (UUID) -> Void) throws {
+    init(capture: DictationCapture, folder: URL, capacity: LibraryCapacity, ownership: FileHandle?, sealed: @escaping @Sendable (UUID) -> Void) throws {
         id = capture.id
         plan = capture.plan
         originalURL = folder.appending(path: "original.caf")
         self.folder = folder
         self.capacity = capacity
         self.sealed = sealed
-        state = Mutex(State(capture: capture))
+        state = Mutex(State(capture: capture, ownership: ownership))
         try capacity.write(capture, to: folder.appending(path: "capture.json"))
     }
 
@@ -124,7 +125,7 @@ public final class DictationCaptureWriter: Sendable {
         guard capacityBytes > 0, !source.isEmpty else { throw DictationLibraryError.invalidConfiguration }
         let capture = DictationCapture(formatVersion: 1, id: id, account: nil, source: source, startedAt: .now, sampleRate: nil, plan: plan, finishedAt: nil,
                                        interrupted: false, originalSHA256: nil, originalByteCount: nil, expectedAccount: expectedAccount)
-        return try DictationCaptureWriter(capture: capture, folder: folder, capacity: LibraryCapacity(limit: capacityBytes)) { _ in }
+        return try DictationCaptureWriter(capture: capture, folder: folder, capacity: LibraryCapacity(limit: capacityBytes), ownership: nil) { _ in }
     }
 
     public static func sealedOriginal(in folder: URL) throws -> URL {
@@ -185,7 +186,12 @@ public final class DictationCaptureWriter: Sendable {
             state.phase = .finishing
             return (state.capture, state.journal, state.byteCount, state.journalMetadataBytes, state.failure)
         }
-        defer { state.withLock { $0.phase = .finished } }
+        defer {
+            state.withLock {
+                $0.phase = .finished
+                $0.ownership = nil
+            }
+        }
         guard let journal, count > 0, let rate = capture.sampleRate else {
             if let journal { try await journal.discard(); capacity.release(metadataBytes) }
             throw failure ?? DictationLibraryError.noAudio
@@ -222,31 +228,97 @@ enum OpusOriginal {
     static func seal(pcm: URL, sampleRate: Int, destination: URL, capacity: LibraryCapacity) throws {
         let byteCount = Int64(try pcm.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
         guard byteCount >= 2 else { throw DictationLibraryError.noAudio }
-        let encodedBytesPerSecond = 16_000.0
-        let estimate = Int64(Double(byteCount) / Double(2 * sampleRate) * encodedBytesPerSecond)
-        let reserve = min(byteCount, estimate) + 131_072
-        try capacity.reserve(reserve)
-        var reserved = reserve
-        defer { capacity.release(reserved) }
         let temporary = destination.appendingPathExtension("sealing")
+        let output = try Output(url: temporary, capacity: capacity)
         defer { try? FileManager.default.removeItem(at: temporary) }
+        do {
+            try encode(pcm: pcm, sampleRate: sampleRate, output: output)
+        } catch {
+            throw output.failure ?? error
+        }
+        if let failure = output.failure { throw failure }
+        try output.handle.synchronize()
+        try output.handle.close()
+        try FileManager.default.moveItem(at: temporary, to: destination)
+        output.commit()
+        try RecordingFileSystem.syncDirectory(destination.deletingLastPathComponent())
+    }
+
+    private final class Output {
+        let handle: FileHandle
+        let capacity: LibraryCapacity
+        var size: Int64 = 0
+        var failure: (any Error)?
+        private var reserved: Int64 = 0
+
+        init(url: URL, capacity: LibraryCapacity) throws {
+            self.capacity = capacity
+            let fd = open(url.path, O_RDWR | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
+            guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        }
+
+        deinit { capacity.release(reserved) }
+
+        func commit() { reserved -= size }
+
+        static func from(_ pointer: UnsafeMutableRawPointer) -> Output {
+            Unmanaged<Output>.fromOpaque(pointer).takeUnretainedValue()
+        }
+
+        func resize(to end: Int64, write: () throws -> Void) -> OSStatus {
+            guard failure == nil else { return kAudioFileUnspecifiedError }
+            do {
+                if end > reserved {
+                    try capacity.reserve(end - reserved)
+                    reserved = end
+                }
+                try write()
+                size = end
+                return noErr
+            } catch {
+                failure = error
+                return kAudioFileUnspecifiedError
+            }
+        }
+    }
+
+    private static func encode(pcm: URL, sampleRate: Int, output: Output) throws {
         var format = AudioStreamBasicDescription(mSampleRate: 48_000, mFormatID: kAudioFormatOpus, mFormatFlags: 0, mBytesPerPacket: 0, mFramesPerPacket: 960, mBytesPerFrame: 0, mChannelsPerFrame: 1, mBitsPerChannel: 0, mReserved: 0)
+        var initialized: AudioFileID?
+        try check(AudioFileInitializeWithCallbacks(Unmanaged.passUnretained(output).toOpaque(), { pointer, position, count, bytes, actual in
+            let file = Output.from(pointer)
+            let read = pread(file.handle.fileDescriptor, bytes, Int(count), position)
+            guard read >= 0 else { return kAudioFileUnspecifiedError }
+            actual.pointee = UInt32(read)
+            return noErr
+        }, { pointer, position, count, bytes, actual in
+            let file = Output.from(pointer)
+            actual.pointee = 0
+            return file.resize(to: max(file.size, position + Int64(count))) {
+                try file.handle.seek(toOffset: UInt64(position))
+                try file.handle.write(contentsOf: UnsafeRawBufferPointer(start: bytes, count: Int(count)))
+                actual.pointee = count
+            }
+        }, { Output.from($0).size }, { pointer, size in
+            let file = Output.from(pointer)
+            return file.resize(to: size) { try file.handle.truncate(atOffset: UInt64(size)) }
+        }, kAudioFileCAFType, &format, [], &initialized))
+        guard let audioFile = initialized else { throw DictationLibraryError.invalidConfiguration }
+        var closed = false
+        defer { if !closed { AudioFileClose(audioFile) } }
         var created: ExtAudioFileRef?
-        try check(ExtAudioFileCreateWithURL(temporary as CFURL, kAudioFileCAFType, &format, nil, AudioFileFlags.eraseFile.rawValue, &created))
+        try check(ExtAudioFileWrapAudioFileID(audioFile, true, &created))
         guard let file = created else { throw DictationLibraryError.invalidConfiguration }
         var disposed = false
         defer { if !disposed { ExtAudioFileDispose(file) } }
-        var audioFile: AudioFileID?
-        var size = UInt32(MemoryLayout<AudioFileID?>.size)
-        try check(ExtAudioFileGetProperty(file, kExtAudioFileProperty_AudioFile, &size, &audioFile))
-        guard let audioFile else { throw DictationLibraryError.invalidConfiguration }
         var zero: Float64 = 0
         try check(AudioFileSetProperty(audioFile, kAudioFilePropertyReserveDuration, UInt32(MemoryLayout<Float64>.size), &zero))
         guard let client = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Double(sampleRate), channels: 1, interleaved: true) else { throw DictationLibraryError.invalidConfiguration }
         var clientDescription = client.streamDescription.pointee
         try check(ExtAudioFileSetProperty(file, kExtAudioFileProperty_ClientDataFormat, UInt32(MemoryLayout<AudioStreamBasicDescription>.size), &clientDescription))
         var converter: AudioConverterRef?
-        size = UInt32(MemoryLayout<AudioConverterRef?>.size)
+        var size = UInt32(MemoryLayout<AudioConverterRef?>.size)
         try check(ExtAudioFileGetProperty(file, kExtAudioFileProperty_AudioConverter, &size, &converter))
         guard let converter else { throw DictationLibraryError.invalidConfiguration }
         var bitRate: UInt32 = 96_000
@@ -262,14 +334,9 @@ enum OpusOriginal {
         let status = ExtAudioFileDispose(file)
         disposed = true
         try check(status)
-        let handle = try FileHandle(forWritingTo: temporary)
-        try handle.synchronize()
-        try handle.close()
-        let actual = Int64(try temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
-        guard actual <= reserve else { throw DictationLibraryError.capacityExceeded(limit: capacity.limit, used: actual) }
-        try FileManager.default.moveItem(at: temporary, to: destination)
-        try RecordingFileSystem.syncDirectory(destination.deletingLastPathComponent())
-        reserved -= actual
+        let closeStatus = AudioFileClose(audioFile)
+        closed = true
+        try check(closeStatus)
     }
 
     private static func check(_ status: OSStatus) throws {

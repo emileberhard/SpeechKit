@@ -108,7 +108,9 @@ credentials, personal configuration, raw provider output or recordings.
   Empty finished captures with results remain available to late writers in the
   same store; recovery removes them after reopening. No-audio captures without
   results are removed by recovery on the store actor.
-- One store owns its isolated directory and an in-memory capture index: loaded
+- One store holds the exclusive producer lock before reading its directory.
+  Claim interrupted captures on the actor before sealing off actor.
+  The store owns an in-memory capture index: loaded
   off the actor on first use, never persisted, never authoritative over disk.
   An operation marks each capture it changed for re-reading once it finishes;
   unsealed captures and failed reads are re-read on every use; settled captures

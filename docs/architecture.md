@@ -47,9 +47,9 @@ the actor would keep their cost on every call, several times per refresh. A
 persistent index would add a second durable truth and its crash-consistency
 contract. The in-memory index removes the repeated scans while disk stays
 authoritative; it costs one off-actor scan per store lifetime and relies on the
-existing rule that one store owns its isolated directory, so out-of-process
-writers require reopening the store. If a second writer process ever becomes
-real, a lock taken at opening is the fix, not more re-reading.
+exclusive producer lock taken before opening the journal. A competing open
+fails immediately with EWOULDBLOCK. Writers retain the lock while they can
+still modify the directory.
 
 The publication benchmark (see the API guide's Benchmarks section) seeds 2,000
 published captures, then reopens the store 15 times and measures first use and
@@ -69,9 +69,9 @@ Failures have one owner per source: index reads clear a folder's failure when
 it reads again, recovery and publication each clear theirs on success, and
 `entries()` and each reclaim pass replace theirs. Recovery selects unsealed,
 journaled and unreadable captures plus its own earlier failures on every call;
-a recovered capture is sealed without a journal and is not revisited. Recovery seals on the
-actor, so concurrent recoveries cannot seal the same capture twice; it only has
-work after an interrupted capture. Storage status uses the
+a recovered capture is sealed without a journal and is not revisited. The actor claims each
+interrupted capture once, seals and hashes off actor, then commits the
+manifest before removing the journal. Concurrent recoveries join that work. Storage status uses the
 capacity owner's accounting, rather than recounting the tree on each foreground
 pass. Opening starts one off-actor walk for the store's byte count, which results
 and account verification await and a dictation start does not: a capture begun

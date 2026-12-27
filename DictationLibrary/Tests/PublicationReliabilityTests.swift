@@ -19,6 +19,7 @@ import Testing
         #expect(try await store.publishPending().pendingCaptureCount == 0)
         try await store.addResult(TestSupport.result(for: capture, text: "late"))
         #expect(try await store.entries().first?.results.count == 2)
+        _ = consume store
         let reopened = try await TestSupport.verifiedStore(directory, cloud: cloud)
         #expect(try await reopened.publishPending().pendingCaptureCount == 0)
         #expect(try await reopened.capture(id: writer.id) == nil)

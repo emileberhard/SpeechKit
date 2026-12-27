@@ -92,6 +92,7 @@ public actor DictationLibraryStore {
     private let source: String
     private let cloud: any LibraryCloud
     private let chunkBytes: Int
+    private let ownership: FileHandle
     private let capacity: LibraryCapacity
     private static let captureHeadroomBytes: Int64 = 16_384
     private var epoch = UUID()
@@ -104,6 +105,7 @@ public actor DictationLibraryStore {
     private var profileRevision = UUID()
     private var accountObserver: NotificationCenter.ObservationToken?
     private var observers: [UUID: AsyncStream<DictationAccountSession?>.Continuation] = [:]
+    private var recoveries: [UUID: Task<DictationCapture, any Error>] = [:]
     private var writers: [UUID: WeakWriter] = [:]
     private var publishing = false
     private var publishAgain = false { didSet { if publishAgain { resultWait?.cancel() } } }
@@ -170,6 +172,7 @@ public actor DictationLibraryStore {
         self.resultWindow = resultWindow
         self.textWindow = textWindow
         try RecordingFileSystem.createProtectedDirectory(directory)
+        ownership = try RecordingFileSystem.claim(directory)
         let capacity = LibraryCapacity(limit: capacityBytes)
         self.capacity = capacity
         journal = DeliveryJournal(root: files.root, capacity: capacity)
@@ -447,7 +450,7 @@ public actor DictationLibraryStore {
         let (stamp, expected) = try captureOwner(for: plan)
         try capacity.requireHeadroom(Self.captureHeadroomBytes)
         let capture = DictationCapture(formatVersion: 1, id: UUID(), account: stamp, source: source, startedAt: .now, sampleRate: nil, plan: plan, finishedAt: nil, interrupted: false, originalSHA256: nil, originalByteCount: nil, expectedAccount: expected)
-        let writer = try DictationCaptureWriter(capture: capture, folder: files.folder(capture.id, account: capture.account?.accountIdentifier), capacity: capacity) { [weak self] id in
+        let writer = try DictationCaptureWriter(capture: capture, folder: files.folder(capture.id, account: capture.account?.accountIdentifier), capacity: capacity, ownership: ownership) { [weak self] id in
             Task { await self?.captureSealed(id) }
         }
         writers[capture.id] = WeakWriter(value: writer)
@@ -611,6 +614,7 @@ public actor DictationLibraryStore {
     }
 
     public func recoverInterruptedCaptures() async throws -> [DictationCapture] {
+        try await measuredCapacity()
         var recovered: [DictationCapture] = []
         let candidates = Set(try await indexedCaptures().filter { !$0.sealed || $0.hasJournal }.map(\.folder.path))
             .union(readFailures.keys).union(recoveryFailures.keys)
@@ -618,8 +622,13 @@ public actor DictationLibraryStore {
             guard FileManager.default.fileExists(atPath: folder.path) else { recoveryFailures[folder.path] = nil; continue }
             if let id = UUID(uuidString: folder.lastPathComponent) { staleCaptures.insert(id) }
             do {
-                var capture = try LibraryFiles.read(DictationCapture.self, at: folder.appending(path: "capture.json"))
+                let capture = try LibraryFiles.read(DictationCapture.self, at: folder.appending(path: "capture.json"))
+                guard capture.id.uuidString == folder.lastPathComponent else { throw DictationLibraryError.invalidCapture(capture.id) }
                 guard writers[capture.id]?.value?.isFinished != false else { continue }
+                if let recovery = recoveries[capture.id] {
+                    _ = await recovery.result
+                    continue
+                }
                 if capture.originalSHA256 != nil {
                     let journal = folder.appending(path: "journal")
                     try capacity.remove(journal)
@@ -629,31 +638,49 @@ public actor DictationLibraryStore {
                 let pcm = folder.appending(path: "journal/\(capture.id.uuidString)/audio.pcm")
                 let original = folder.appending(path: "original.caf")
                 let originalExists = FileManager.default.fileExists(atPath: original.path)
-                let hasAudio = ((try? pcm.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) >= 2
+                let hasAudio: Bool
+                do { hasAudio = (try pcm.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) >= 2 }
+                catch where RecordingFileSystem.isMissing(error) { hasAudio = false }
                 guard originalExists || hasAudio else {
                     if try writers[capture.id] == nil || LibraryFiles.results(in: folder).isEmpty { try capacity.remove(folder) }
                     recoveryFailures[folder.path] = nil
                     continue
                 }
-                if !originalExists {
-                    guard let rate = capture.sampleRate else { throw DictationLibraryError.invalidConfiguration }
-                    try OpusOriginal.seal(pcm: pcm, sampleRate: rate, destination: original, capacity: capacity)
+                let recovery = Task {
+                    let sealed = try await Self.sealInterrupted(capture, pcm: pcm, original: original, capacity: capacity)
+                    try capacity.write(sealed, to: folder.appending(path: "capture.json"))
+                    try capacity.remove(folder.appending(path: "journal"))
+                    journal.update([sealed.id]) { $0.savedAt = .now }
+                    requestRecent(sealed.id)
+                    return sealed
                 }
-                capture.interrupted = true
-                capture.finishedAt = .now
-                capture.originalSHA256 = try LibraryFiles.hashFile(original)
-                capture.originalByteCount = Int64(try original.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
-                try capacity.write(capture, to: folder.appending(path: "capture.json"))
-                try capacity.remove(folder.appending(path: "journal"))
-                recovered.append(capture)
-                journal.update([capture.id]) { $0.savedAt = .now }
-                requestRecent(capture.id)
+                recoveries[capture.id] = recovery
+                defer {
+                    recoveries[capture.id] = nil
+                    staleCaptures.insert(capture.id)
+                }
+                recovered.append(try await recovery.value)
                 recoveryFailures[folder.path] = nil
             } catch {
                 recoveryFailures[folder.path] = DictationLibraryError(error)
             }
         }
         return recovered
+    }
+
+    @concurrent private static func sealInterrupted(_ capture: DictationCapture, pcm: URL, original: URL,
+                                                    capacity: LibraryCapacity) async throws -> DictationCapture {
+        var capture = capture
+        if !FileManager.default.fileExists(atPath: original.path) {
+            guard let rate = capture.sampleRate else { throw DictationLibraryError.invalidConfiguration }
+            try capacity.remove(original.appendingPathExtension("sealing"))
+            try OpusOriginal.seal(pcm: pcm, sampleRate: rate, destination: original, capacity: capacity)
+        }
+        capture.interrupted = true
+        capture.finishedAt = .now
+        capture.originalSHA256 = try LibraryFiles.hashFile(original)
+        capture.originalByteCount = Int64(try original.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
+        return capture
     }
 
     public func entries() async throws -> [DictationArchiveEntry] {

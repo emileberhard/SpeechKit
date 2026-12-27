@@ -129,6 +129,7 @@ import Testing
         var captures: [DictationCapture] = []
         for _ in 0..<4 { captures.append(try await TestSupport.capture(store: filling, plan: plan, seconds: 0.5)) }
 
+        _ = consume filling
         let full = try await TestSupport.verifiedStore(directory, cloud: cloud, capacity: LibraryFiles(root: directory).usedBytes())
         let next = try await full.makePlan(context: .prose, capabilities: TestSupport.capabilities())
         let error = try await #require(throws: DictationLibraryError.self) { try await full.beginCapture(plan: next) }
@@ -156,6 +157,7 @@ import Testing
         for _ in 0..<4 { _ = try await TestSupport.capture(store: offline, plan: plan, seconds: 0.5) }
 
         await cloud.failAccount(nil)
+        _ = consume offline
         let full = try await TestSupport.verifiedStore(directory, cloud: cloud, capacity: LibraryFiles(root: directory).usedBytes())
         let status = try await full.publishPending()
         #expect(status.failures.isEmpty && status.pendingCaptureCount == 0 && status.unverifiedCaptureCount == 0)

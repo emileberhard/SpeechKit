@@ -184,6 +184,7 @@ import Testing
         let file = LibraryFiles(root: directory).root.appending(path: DeliveryJournal.file)
         let text = try String(contentsOf: file, encoding: .utf8)
         #expect(!text.contains("made-up-words") && !text.contains("Example") && !text.contains("account-a"))
+        _ = consume store
         #expect(try await TestSupport.store(directory, cloud: cloud).deliveries().map(\.id) == [writer.id])
 
         var journal = DeliveryJournal(root: directory.appending(path: "journal"), capacity: LibraryCapacity(limit: 1))
