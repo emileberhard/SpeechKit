@@ -246,9 +246,19 @@ import Testing
         #expect(partial.manifest.complete == false)
         #expect(partial.manifest.completeness.missingAudioCaptureIDs == [fixture.capture.id])
 
+        let parent = partial.directory.deletingLastPathComponent()
+        let unrelated = parent.appending(path: ".staging-other")
+        try FileManager.default.createDirectory(at: unrelated, withIntermediateDirectories: false)
+        do {
+            let active = try DictationExportStaging(in: parent)
+            await #expect(throws: POSIXError(.EWOULDBLOCK)) { try await fixture.archive.export(to: exports) }
+            #expect(FileManager.default.fileExists(atPath: active.directory.path))
+        }
         let replica = try await fixture.archive.retainAllOriginals()
         #expect(replica.fetchedCount == 1)
         let export = try await fixture.archive.export(to: exports)
+        #expect(FileManager.default.fileExists(atPath: unrelated.path))
+        try FileManager.default.removeItem(at: unrelated)
         let manifest = export.manifest
         #expect(manifest.complete)
         #expect(manifest.formatVersion == 1)

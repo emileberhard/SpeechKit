@@ -454,8 +454,17 @@ unconfirmed; it is not encoded, so a decoded plan has none. `status().failures`
   `cloudDeletedRequiresDecision`.
 
 Export snapshot: `<exportsRoot>/<sha256(account)>/<yyyyMMdd'T'HHmmss'Z'>-<nanoseconds>-<UUID>/`,
-built in `.staging-*` and renamed once `manifest.json` (written last) exists; the
-latest export and the previous complete export are kept when available. Files are hard links to the write-once replica.
+renamed into place after writing the manifest last. The latest export and the
+previous complete export are kept when available. Files are hard links to the
+write-once replica.
+
+Companion exporters can use `DictationExportStaging(in:)` on their own
+account directory. Hold the instance through the final rename of its
+`directory`. A competing exporter gets EWOULDBLOCK. Releasing the instance
+cleans its unpublished work. After a crash, the next open or an explicit
+`DictationExportStaging.reclaimInterrupted(in:)` before capacity checks
+reclaims only the temporary directory named in the durable marker.
+
 `manifest.json`: `formatVersion` (1), `account.hash`, `createdAt`, `complete`
 (true only when the catch-up reached the end, every original is present, no
 record was rejected and no result lacks its capture), `freshness`

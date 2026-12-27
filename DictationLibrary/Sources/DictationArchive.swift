@@ -529,19 +529,12 @@ public actor DictationArchive {
         let state = try loadState(partition)
         let accountDirectory = exportsRoot.appending(path: LibraryFiles.hash(Data(account.utf8)), directoryHint: .isDirectory)
         try RecordingFileSystem.createProtectedDirectory(accountDirectory)
-        for stale in try FileManager.default.contentsOfDirectory(at: accountDirectory, includingPropertiesForKeys: nil) where stale.lastPathComponent.hasPrefix(".staging-") {
-            try RecordingFileSystem.remove(stale)
-        }
-        let staging = accountDirectory.appending(path: ".staging-\(UUID().uuidString)", directoryHint: .isDirectory)
-        try RecordingFileSystem.createProtectedDirectory(staging)
-        let manifest: DictationExportManifest
-        do {
-            manifest = try stage(into: staging, partition: partition, account: account, state: state)
-            try LibraryFiles.write(manifest, to: staging.appending(path: "manifest.json"))
-        } catch {
-            try? RecordingFileSystem.remove(staging)
-            throw error
-        }
+        let transaction = try DictationExportStaging(in: accountDirectory)
+        defer { withExtendedLifetime(transaction) {} }
+        let staging = transaction.directory
+        let manifest = try stage(into: staging, partition: partition, account: account, state: state)
+        try LibraryFiles.write(manifest, to: staging.appending(path: "manifest.json"))
+        try Task.checkCancellation()
         let final = accountDirectory.appending(path: "\(Self.timestamp(manifest.createdAt))-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.moveItem(at: staging, to: final)
         try RecordingFileSystem.syncDirectory(accountDirectory)
@@ -562,6 +555,7 @@ public actor DictationArchive {
         var resultCount = 0
         let captures = try captures(in: partition).sorted { $0.id.uuidString < $1.id.uuidString }
         for capture in captures {
+            try Task.checkCancellation()
             let source = captureFolder(capture.id, in: partition)
             let target = staging.appending(path: "captures/\(capture.id.uuidString)", directoryHint: .isDirectory)
             try RecordingFileSystem.createProtectedDirectory(target.appending(path: "results"))
