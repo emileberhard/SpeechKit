@@ -542,8 +542,9 @@ The contract:
 - **Audio thread.** `append(_:)` is synchronous, never throws, and is safe to
   call from an `AVAudioEngine` tap: under a lock it hands the chunk to the file
   with one `write(2)` (repeated only for a short write), with no user-space
-  buffer, and calls `fsync` once at least one second of audio has accumulated
-  since the last sync. It does file I/O, so do not call it from a real-time
+  buffer. Each second of audio requests a background `fsync`. At most one
+  runs per writer, coalescing any further requests until it returns.
+  Finishing and discarding wait for that flush. It does file I/O, so do not call it from a real-time
   render callback. Chunks are PCM16 little-endian mono at the recording's
   sample rate and must contain whole samples.
 - **Failures.** The first failure is sticky: a failed write or sync, or a chunk

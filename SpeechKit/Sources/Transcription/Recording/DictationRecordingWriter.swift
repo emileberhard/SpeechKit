@@ -2,14 +2,10 @@ import Foundation
 import Synchronization
 
 public final class DictationRecordingWriter<Owner: Codable & Sendable>: Sendable {
-    private enum Phase: Sendable {
-        case recording(descriptor: Int32)
-        case failed(descriptor: Int32, error: any Error)
-        case closed
-    }
-
     private struct State: Sendable {
-        var phase: Phase
+        var closed = false
+        var failure: (any Error)?
+        var flushing: Task<Void, Never>?
         var audioByteCount = 0
         var unsyncedByteCount = 0
     }
@@ -18,7 +14,8 @@ public final class DictationRecordingWriter<Owner: Codable & Sendable>: Sendable
 
     private let manifest: DictationRecordingManifest<Owner>
     private let folder: URL
-    private let state: Mutex<State>
+    private let handle: FileHandle
+    private let state = Mutex(State())
 
     package static func start(
         manifest: DictationRecordingManifest<Owner>,
@@ -55,43 +52,40 @@ public final class DictationRecordingWriter<Owner: Codable & Sendable>: Sendable
     private init(manifest: DictationRecordingManifest<Owner>, folder: URL, descriptor: Int32) {
         self.manifest = manifest
         self.folder = folder
-        self.state = Mutex(State(phase: .recording(descriptor: descriptor)))
+        handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
     }
 
     deinit {
-        let descriptor = state.withLock { state -> Int32? in
-            switch state.phase {
-            case .recording(let descriptor), .failed(let descriptor, _):
-                state.phase = .closed
-                return descriptor
-            case .closed:
-                return nil
-            }
-        }
-        if let descriptor {
-            Darwin.close(descriptor)
-            OpenDictationRecordings.remove(folder)
-        }
+        if !state.withLock({ $0.closed }) { OpenDictationRecordings.remove(folder) }
     }
 
     public func append(_ pcm16: Data) {
         let bytesPerSecond = manifest.sampleRate * MemoryLayout<Int16>.size
         let failure = state.withLock { state -> (any Error)? in
-            guard case .recording(let descriptor) = state.phase else { return nil }
+            guard !state.closed, state.failure == nil else { return nil }
             do {
                 guard pcm16.count.isMultiple(of: MemoryLayout<Int16>.size) else {
                     throw SpeechKitError.invalidRequest("PCM16 chunks must contain complete samples")
                 }
-                try RecordingFileSystem.write(pcm16, to: descriptor)
+                try RecordingFileSystem.write(pcm16, to: handle.fileDescriptor)
                 state.audioByteCount += pcm16.count
                 state.unsyncedByteCount += pcm16.count
-                if state.unsyncedByteCount >= bytesPerSecond {
-                    try RecordingFileSystem.sync(descriptor)
+                if state.unsyncedByteCount >= bytesPerSecond, state.flushing == nil {
                     state.unsyncedByteCount = 0
+                    state.flushing = Task.detached { [weak self, handle] in
+                        repeat {
+                            do {
+                                try RecordingFileSystem.sync(handle.fileDescriptor)
+                            } catch {
+                                self?.flushingFailed(error)
+                                return
+                            }
+                        } while self?.requiresAnotherSync(bytesPerSecond) == true
+                    }
                 }
                 return nil
             } catch {
-                state.phase = .failed(descriptor: descriptor, error: error)
+                state.failure = error
                 return error
             }
         }
@@ -100,24 +94,44 @@ public final class DictationRecordingWriter<Owner: Codable & Sendable>: Sendable
         }
     }
 
-    @concurrent public func finish() async throws -> DictationRecording<Owner> {
-        let (descriptor, audioByteCount, failure) = try state.withLock { state -> (Int32, Int, (any Error)?) in
-            switch state.phase {
-            case .closed:
-                throw DictationRecordingError.alreadyFinished
-            case .recording(let descriptor):
-                state.phase = .closed
-                return (descriptor, state.audioByteCount, nil)
-            case .failed(let descriptor, let error):
-                state.phase = .closed
-                return (descriptor, state.audioByteCount, error)
+    private func requiresAnotherSync(_ threshold: Int) -> Bool {
+        state.withLock { state in
+            guard !state.closed, state.failure == nil, state.unsyncedByteCount >= threshold else {
+                state.flushing = nil
+                return false
             }
+            state.unsyncedByteCount = 0
+            return true
         }
+    }
+
+    private func flushingFailed(_ error: any Error) {
+        let first = state.withLock { state in
+            state.flushing = nil
+            guard state.failure == nil else { return false }
+            state.failure = error
+            return true
+        }
+        if first { RecordingFileSystem.logWriteFailure(error, id: manifest.id) }
+    }
+
+    private func stopAppending() async throws {
+        let pending = try state.withLock { state in
+            guard !state.closed else { throw DictationRecordingError.alreadyFinished }
+            state.closed = true
+            return state.flushing
+        }
+        await pending?.value
+    }
+
+    @concurrent public func finish() async throws -> DictationRecording<Owner> {
+        try await stopAppending()
         defer {
-            Darwin.close(descriptor)
+            try? handle.close()
             OpenDictationRecordings.remove(folder)
         }
-        try RecordingFileSystem.sync(descriptor)
+        let (audioByteCount, failure) = state.withLock { ($0.audioByteCount, $0.failure) }
+        try RecordingFileSystem.sync(handle.fileDescriptor)
         let audioURL = folder.appending(path: DictationRecordingFormat.audioFileName)
         if let failure {
             let savedByteCount = try RecordingFileSystem.status(audioURL).map { $0.byteCount - $0.byteCount % MemoryLayout<Int16>.size } ?? 0
@@ -150,16 +164,8 @@ public final class DictationRecordingWriter<Owner: Codable & Sendable>: Sendable
     }
 
     @concurrent public func discard() async throws {
-        let descriptor = try state.withLock { state -> Int32 in
-            switch state.phase {
-            case .closed:
-                throw DictationRecordingError.alreadyFinished
-            case .recording(let descriptor), .failed(let descriptor, _):
-                state.phase = .closed
-                return descriptor
-            }
-        }
-        Darwin.close(descriptor)
+        try await stopAppending()
+        try? handle.close()
         defer { OpenDictationRecordings.remove(folder) }
         try RecordingFileSystem.remove(folder)
     }
