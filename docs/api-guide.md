@@ -346,7 +346,9 @@ separate local directory per container. The library never chooses a container.
   a plan and its capture belong to, or nil for a plan made while the account was
 unconfirmed; it is not encoded, so a decoded plan has none. `status().failures`
   exposes individual recovery/publication failures without blocking healthy captures.
-  Profile edits require the editor's frozen account session.
+  Profile edits require the editor's frozen account session. A profile
+  `saveProfile` has stored in iCloud is the held profile at once, also when
+  fetching it back fails.
   The containing app updates its local canonical dictionary through `updateDictionarySnapshot`;
   this changes no CloudKit vocabulary records.
 - Recent sharing (iOS containing apps): pass

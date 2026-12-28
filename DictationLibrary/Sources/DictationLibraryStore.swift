@@ -362,15 +362,19 @@ public actor DictationLibraryStore {
                 throw DictationLibraryError.profileUnavailable
             }
             guard let value else { profile = .absent; return nil }
-            let snapshot = DictationProfileSnapshot(accountIdentifier: account, refreshedAt: .now, profile: value)
-            try capacity.writeBeyondLimit(snapshot, to: cachedURL)
-            profile = .ready(snapshot)
-            profileObserved(snapshot, fetched: true)
-            return snapshot
+            return try hold(value, account: account)
         } catch {
             if generation == epoch, case .ready = profile {} else if generation == epoch { profile = .unavailable }
             throw Self.libraryError(error)
         }
+    }
+
+    private func hold(_ value: DictationProfile, account: String) throws -> DictationProfileSnapshot {
+        let snapshot = DictationProfileSnapshot(accountIdentifier: account, refreshedAt: .now, profile: value)
+        try capacity.writeBeyondLimit(snapshot, to: files.partition(account).appending(path: "profile.json"))
+        profile = .ready(snapshot)
+        profileObserved(snapshot, fetched: true)
+        return snapshot
     }
 
     private static func libraryError(_ error: any Error) -> any Error {
@@ -393,7 +397,9 @@ public actor DictationLibraryStore {
         try await cloud.saveProfile(value)
         try validateAccountSession(lease)
         profileRevision = UUID()
-        _ = try await refresh()
+        _ = try hold(value, account: lease.accountIdentifier)
+        _ = try? await refresh()
+        try validateAccountSession(lease)
     }
 
     public func updateDictionarySnapshot(_ terms: [String], session lease: DictationAccountSession) throws {

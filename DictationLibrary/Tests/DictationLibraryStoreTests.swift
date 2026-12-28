@@ -26,6 +26,26 @@ import Testing
         #expect(try await restarted.refresh()?.profile == updated)
     }
 
+    @Test func aSavedPreferenceHoldsWhenTheProfileCannotBeFetchedAgain() async throws {
+        let directory = try TestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cloud = FakeCloud(profile: TestSupport.profile)
+        let store = try await TestSupport.verifiedStore(directory, cloud: cloud)
+        let session = try #require(store.accountSession())
+        var updated = TestSupport.profile
+        updated.preferredModel = "model-b"
+        await cloud.failProfile(true)
+        try await store.saveProfile(updated, session: session)
+        guard case .ready(let snapshot) = await store.profileState() else {
+            Issue.record("Expected the saved profile")
+            return
+        }
+        #expect(snapshot.profile == updated)
+        _ = consume store
+        let restarted = try TestSupport.store(directory, cloud: cloud)
+        #expect(try await restarted.refresh()?.profile == updated)
+    }
+
     @Test func aPlanKeepsTheCallersDictionaryWhenARefreshLandsAroundIt() async throws {
         let directory = try TestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
