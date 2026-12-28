@@ -179,7 +179,7 @@ public actor DictationLibraryStore {
         measurement = Task { try await Self.measure(files, into: capacity) }
         let verified = try? LibraryFiles.read(VerifiedAccount.self, at: files.root.appending(path: Self.verifiedAccountFile))
         verifiedAccount = verified
-        if verified?.signedOut != true, let remembered = verified?.accountIdentifier, let cached = try? LibraryFiles.read(DictationProfileSnapshot.self, at: files.partition(remembered).appending(path: "profile.json")),
+        if verified?.signedOut != true, let remembered = verified?.accountIdentifier, let cached = try? LibraryFiles.read(DictationProfileSnapshot.self, at: files.profileFile(remembered)),
            cached.accountIdentifier == remembered {
             profile = .ready(cached)
         }
@@ -321,7 +321,7 @@ public actor DictationLibraryStore {
             }
             if attempt == confirmation { confirmed = true }
             awaitingAccountNotification = false
-            let cachedURL = files.partition(account).appending(path: "profile.json")
+            let cachedURL = files.profileFile(account)
             if FileManager.default.fileExists(atPath: cachedURL.path) {
                 let cached = try LibraryFiles.read(DictationProfileSnapshot.self, at: cachedURL)
                 guard cached.accountIdentifier == account else { throw DictationLibraryError.accountChanged }
@@ -402,13 +402,13 @@ public actor DictationLibraryStore {
         var value = snapshot.profile
         value.dictionary = terms
         let updated = DictationProfileSnapshot(accountIdentifier: lease.accountIdentifier, refreshedAt: snapshot.refreshedAt, profile: value)
-        try capacity.writeBeyondLimit(updated, to: files.partition(lease.accountIdentifier).appending(path: "profile.json"))
+        try capacity.writeBeyondLimit(updated, to: files.profileFile(lease.accountIdentifier))
         profile = .ready(updated)
     }
 
     public func restoreCachedProfile(session lease: DictationAccountSession) async throws -> Bool {
         try validateAccountSession(lease)
-        let url = files.partition(lease.accountIdentifier).appending(path: "profile.json")
+        let url = files.profileFile(lease.accountIdentifier)
         guard FileManager.default.fileExists(atPath: url.path) else { return false }
         let snapshot = try LibraryFiles.read(DictationProfileSnapshot.self, at: url)
         guard snapshot.accountIdentifier == lease.accountIdentifier else { throw DictationLibraryError.accountChanged }
@@ -480,7 +480,7 @@ public actor DictationLibraryStore {
     public func addResult(_ result: DictationResultVersion) async throws {
         try await measuredCapacity()
         let folder = try captureFolder(result.captureID)
-        let destination = folder.appending(path: "results/\(result.id.uuidString).json")
+        let destination = LibraryFiles.resultFile(result.id, in: folder)
         if FileManager.default.fileExists(atPath: destination.path) {
             guard try LibraryFiles.read(DictationResultVersion.self, at: destination) == result else { throw DictationLibraryError.contentConflict(result.id.uuidString) }
             return
@@ -524,7 +524,7 @@ public actor DictationLibraryStore {
 
     public func capture(id: UUID) throws -> DictationCapture? {
         guard let folder = try findCaptureFolder(id) else { return nil }
-        let capture = try LibraryFiles.read(DictationCapture.self, at: folder.appending(path: "capture.json"))
+        let capture = try LibraryFiles.capture(in: folder)
         guard let account = capture.account?.accountIdentifier else {
             guard awaits(expected: capture.expectedAccount, startedAt: capture.startedAt, owner: owner) else { throw DictationLibraryError.accountUnavailable }
             return capture
@@ -540,7 +540,7 @@ public actor DictationLibraryStore {
 
     public func ownership(ofCapture id: UUID) throws -> DictationCaptureOwnership {
         guard let folder = try findCaptureFolder(id) else { return .unknown }
-        let capture = try LibraryFiles.read(DictationCapture.self, at: folder.appending(path: "capture.json"))
+        let capture = try LibraryFiles.capture(in: folder)
         if let account = capture.account?.accountIdentifier { return account == session?.accountIdentifier ? .current : .otherAccount }
         return awaits(expected: capture.expectedAccount, startedAt: capture.startedAt, owner: owner) ? .awaitingVerification : .held
     }
@@ -565,7 +565,7 @@ public actor DictationLibraryStore {
         }
         capture.account = Self.stamp(lease)
         capture.expectedAccount = nil
-        try capacity.writeBeyondLimit(capture, to: destination.appending(path: "capture.json"))
+        try capacity.writeBeyondLimit(capture, to: LibraryFiles.captureFile(in: destination))
     }
 
     private func adoptCaptures(for lease: DictationAccountSession) async throws {
@@ -577,7 +577,7 @@ public actor DictationLibraryStore {
         for summary in candidates {
             try requireConfirmed(lease)
             do {
-                let capture = try LibraryFiles.read(DictationCapture.self, at: summary.folder.appending(path: "capture.json"))
+                let capture = try LibraryFiles.capture(in: summary.folder)
                 guard capture.account == nil, awaits(expected: capture.expectedAccount, startedAt: capture.startedAt, owner: lease.accountIdentifier) else { continue }
                 try assign(capture, from: summary.folder, to: lease)
                 publishFailures[summary.folder.path] = nil
@@ -589,10 +589,10 @@ public actor DictationLibraryStore {
 
     public func adopt(folder: URL) async throws -> DictationCapture {
         try await measuredCapacity()
-        let capture = try LibraryFiles.read(DictationCapture.self, at: folder.appending(path: "capture.json"))
+        let capture = try LibraryFiles.capture(in: folder)
         guard capture.account == nil, folder.lastPathComponent == capture.id.uuidString else { throw DictationLibraryError.invalidCapture(capture.id) }
         if let existing = try findCaptureFolder(capture.id) {
-            let held = try LibraryFiles.read(DictationCapture.self, at: existing.appending(path: "capture.json"))
+            let held = try LibraryFiles.capture(in: existing)
             guard held.startedAt == capture.startedAt, held.source == capture.source else { throw DictationLibraryError.contentConflict(capture.id.uuidString) }
             try RecordingFileSystem.remove(folder)
             return held
@@ -622,7 +622,7 @@ public actor DictationLibraryStore {
             guard FileManager.default.fileExists(atPath: folder.path) else { recoveryFailures[folder.path] = nil; continue }
             if let id = UUID(uuidString: folder.lastPathComponent) { staleCaptures.insert(id) }
             do {
-                let capture = try LibraryFiles.read(DictationCapture.self, at: folder.appending(path: "capture.json"))
+                let capture = try LibraryFiles.capture(in: folder)
                 guard capture.id.uuidString == folder.lastPathComponent else { throw DictationLibraryError.invalidCapture(capture.id) }
                 guard writers[capture.id]?.value?.isFinished != false else { continue }
                 if let recovery = recoveries[capture.id] {
@@ -630,13 +630,13 @@ public actor DictationLibraryStore {
                     continue
                 }
                 if capture.originalSHA256 != nil {
-                    let journal = folder.appending(path: "journal")
+                    let journal = LibraryFiles.journalDirectory(in: folder)
                     try capacity.remove(journal)
                     recoveryFailures[folder.path] = nil
                     continue
                 }
-                let pcm = folder.appending(path: "journal/\(capture.id.uuidString)/audio.pcm")
-                let original = folder.appending(path: "original.caf")
+                let pcm = LibraryFiles.journalAudio(capture.id, in: folder)
+                let original = LibraryFiles.original(in: folder)
                 let originalExists = FileManager.default.fileExists(atPath: original.path)
                 let hasAudio: Bool
                 do { hasAudio = (try pcm.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) >= 2 }
@@ -648,8 +648,8 @@ public actor DictationLibraryStore {
                 }
                 let recovery = Task {
                     let sealed = try await Self.sealInterrupted(capture, pcm: pcm, original: original, capacity: capacity)
-                    try capacity.write(sealed, to: folder.appending(path: "capture.json"))
-                    try capacity.remove(folder.appending(path: "journal"))
+                    try capacity.write(sealed, to: LibraryFiles.captureFile(in: folder))
+                    try capacity.remove(LibraryFiles.journalDirectory(in: folder))
                     journal.update([sealed.id]) { $0.savedAt = .now }
                     requestRecent(sealed.id)
                     return sealed
@@ -724,9 +724,9 @@ public actor DictationLibraryStore {
         var entries: [DictationArchiveEntry] = []
         var failures: [String: DictationLibraryError] = [:]
         for summary in captures {
-            let original = summary.folder.appending(path: "original.caf")
+            let original = LibraryFiles.original(in: summary.folder)
             do {
-                let capture = try LibraryFiles.read(DictationCapture.self, at: summary.folder.appending(path: "capture.json"))
+                let capture = try LibraryFiles.capture(in: summary.folder)
                 entries.append(DictationArchiveEntry(capture: capture, results: try LibraryFiles.results(in: summary.folder),
                     originalURL: FileManager.default.fileExists(atPath: original.path) ? original : nil, published: summary.published))
             } catch { failures[summary.folder.path] = DictationLibraryError(error) }
@@ -847,12 +847,12 @@ public actor DictationLibraryStore {
         return CaptureSummary(id: capture.id, folder: folder, account: capture.account?.accountIdentifier, expectedAccount: capture.expectedAccount,
             startedAt: capture.startedAt, finishedAt: capture.finishedAt, originalByteCount: capture.originalByteCount,
             interrupted: capture.interrupted, hasResults: !item.results.isEmpty, sealed: capture.originalSHA256 != nil, published: isPublished(item, chunkBytes: chunkBytes),
-            hasOriginal: FileManager.default.fileExists(atPath: folder.appending(path: "original.caf").path),
-            hasJournal: FileManager.default.fileExists(atPath: folder.appending(path: "journal").path))
+            hasOriginal: FileManager.default.fileExists(atPath: LibraryFiles.original(in: folder).path),
+            hasJournal: FileManager.default.fileExists(atPath: LibraryFiles.journalDirectory(in: folder).path))
     }
 
     private static func publication(at folder: URL, files: LibraryFiles) throws -> PublicationCapture {
-        let capture = try LibraryFiles.read(DictationCapture.self, at: folder.appending(path: "capture.json"))
+        let capture = try LibraryFiles.capture(in: folder)
         if let account = capture.account?.accountIdentifier,
            folder.standardizedFileURL != files.folder(capture.id, account: account).standardizedFileURL {
             throw DictationLibraryError.invalidCapture(capture.id)
@@ -912,7 +912,7 @@ public actor DictationLibraryStore {
         staleCaptures.insert(summary.id)
         guard let item = try? Self.publication(at: summary.folder, files: files), item.capture.account?.accountIdentifier == account,
               Self.isPublished(item, chunkBytes: chunkBytes) else { return nil }
-        let original = summary.folder.appending(path: "original.caf")
+        let original = LibraryFiles.original(in: summary.folder)
         return FileManager.default.fileExists(atPath: original.path) ? original : nil
     }
 
@@ -1180,7 +1180,7 @@ public actor DictationLibraryStore {
         let folder = item.folder
         let missingChunks = Self.chunkNames(capture.id, byteCount: byteCount, chunkBytes: chunkBytes).enumerated().filter { !item.acknowledged.contains($0.element) }.map(\.offset)
         let captureName = DictationLibrarySchema.captureName(capture.id)
-        let original = folder.appending(path: "original.caf")
+        let original = LibraryFiles.original(in: folder)
         let released = FileManager.default.fileExists(atPath: folder.appending(path: Self.releaseMarker).path) && !FileManager.default.fileExists(atPath: original.path)
         if !released, !missingChunks.isEmpty || !item.acknowledged.contains(captureName) {
             guard try await Self.originalMatches(original, byteCount: byteCount, sha256: capture.originalSHA256) else { throw DictationLibraryError.contentConflict(capture.id.uuidString) }
@@ -1312,9 +1312,9 @@ public actor DictationLibraryStore {
 
     @discardableResult private func publishEarlyResult(_ id: UUID, captureID: UUID, lease: DictationAccountSession) async throws -> Bool {
         let folder = files.folder(captureID, account: lease.accountIdentifier)
-        let url = folder.appending(path: "results/\(id.uuidString).json")
+        let url = LibraryFiles.resultFile(id, in: folder)
         guard FileManager.default.fileExists(atPath: url.path), Self.hasRecoverableAudio(folder, id: captureID) else { return false }
-        let capture = try LibraryFiles.read(DictationCapture.self, at: folder.appending(path: "capture.json"))
+        let capture = try LibraryFiles.capture(in: folder)
         guard capture.account?.accountIdentifier == lease.accountIdentifier else { return false }
         let data = try Data(contentsOf: url)
         let result = try LibraryFiles.decode(DictationResultVersion.self, from: data)
@@ -1331,8 +1331,8 @@ public actor DictationLibraryStore {
     }
 
     private static func hasRecoverableAudio(_ folder: URL, id: UUID) -> Bool {
-        FileManager.default.fileExists(atPath: folder.appending(path: "original.caf").path)
-            || ((try? folder.appending(path: "journal/\(id.uuidString)/audio.pcm").resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) >= 2
+        FileManager.default.fileExists(atPath: LibraryFiles.original(in: folder).path)
+            || ((try? LibraryFiles.journalAudio(id, in: folder).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) >= 2
     }
 
     public func recentEvents() -> AsyncStream<Void> {
@@ -1492,11 +1492,11 @@ public actor DictationLibraryStore {
     private func shareRecent(_ id: UUID, group: RecentGroup, lease: DictationAccountSession) async throws {
         let account = lease.accountIdentifier
         let folder = files.folder(id, account: account)
-        guard FileManager.default.fileExists(atPath: folder.appending(path: "capture.json").path) else { return }
-        let capture = try LibraryFiles.read(DictationCapture.self, at: folder.appending(path: "capture.json"))
+        guard FileManager.default.fileExists(atPath: LibraryFiles.captureFile(in: folder).path) else { return }
+        let capture = try LibraryFiles.capture(in: folder)
         guard capture.account?.accountIdentifier == account, capture.plan.archiveEnabled else { return }
         let selected = try LibraryFiles.results(in: folder).filter(\.sharesEarly).last
-        let original = folder.appending(path: "original.caf")
+        let original = LibraryFiles.original(in: folder)
         var audio: RecentItem.Audio?
         if let sha = capture.originalSHA256, let count = capture.originalByteCount, count > 0, FileManager.default.fileExists(atPath: original.path) {
             audio = RecentItem.Audio(byteCount: count, sha256: sha)
@@ -1551,7 +1551,7 @@ public actor DictationLibraryStore {
     private func findCaptureFolder(_ id: UUID) throws -> URL? {
         guard FileManager.default.fileExists(atPath: files.root.path) else { return nil }
         let partitions = try FileManager.default.contentsOfDirectory(at: files.root, includingPropertiesForKeys: [.isDirectoryKey])
-        let matches = partitions.map { $0.appending(path: id.uuidString) }.filter { FileManager.default.fileExists(atPath: $0.appending(path: "capture.json").path) }
+        let matches = partitions.map { $0.appending(path: id.uuidString) }.filter { FileManager.default.fileExists(atPath: LibraryFiles.captureFile(in: $0).path) }
         guard matches.count <= 1 else { throw DictationLibraryError.contentConflict(id.uuidString) }
         return matches.first
     }

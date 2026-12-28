@@ -113,12 +113,12 @@ public final class DictationCaptureWriter: Sendable {
     init(capture: DictationCapture, folder: URL, capacity: LibraryCapacity, ownership: FileHandle?, sealed: @escaping @Sendable (UUID) -> Void) throws {
         id = capture.id
         plan = capture.plan
-        originalURL = folder.appending(path: "original.caf")
+        originalURL = LibraryFiles.original(in: folder)
         self.folder = folder
         self.capacity = capacity
         self.sealed = sealed
         state = Mutex(State(capture: capture, ownership: ownership))
-        try capacity.write(capture, to: folder.appending(path: "capture.json"))
+        try capacity.write(capture, to: LibraryFiles.captureFile(in: folder))
     }
 
     public static func detached(id: UUID, plan: DictationPlan, source: String, expectedAccount: String?, folder: URL, capacityBytes: Int64) throws -> DictationCaptureWriter {
@@ -129,11 +129,11 @@ public final class DictationCaptureWriter: Sendable {
     }
 
     public static func sealedOriginal(in folder: URL) throws -> URL {
-        let original = folder.appending(path: "original.caf")
+        let original = LibraryFiles.original(in: folder)
         guard !FileManager.default.fileExists(atPath: original.path) else { return original }
-        let capture = try LibraryFiles.read(DictationCapture.self, at: folder.appending(path: "capture.json"))
+        let capture = try LibraryFiles.capture(in: folder)
         guard let rate = capture.sampleRate else { throw DictationLibraryError.noAudio }
-        try OpusOriginal.seal(pcm: folder.appending(path: "journal/\(capture.id.uuidString)/audio.pcm"), sampleRate: rate,
+        try OpusOriginal.seal(pcm: LibraryFiles.journalAudio(capture.id, in: folder), sampleRate: rate,
                               destination: original, capacity: LibraryCapacity(limit: .max))
         return original
     }
@@ -145,9 +145,9 @@ public final class DictationCaptureWriter: Sendable {
                   let output = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: format.sampleRate, channels: 1, interleaved: true),
                   let converter = AVAudioConverter(from: format, to: output) else { throw DictationLibraryError.invalidConfiguration }
             state.capture.sampleRate = Int(format.sampleRate)
-            try capacity.write(state.capture, to: folder.appending(path: "capture.json"))
+            try capacity.write(state.capture, to: LibraryFiles.captureFile(in: folder))
             let manifest = DictationRecordingManifest(formatVersion: 1, id: id, startedAt: state.capture.startedAt, sampleRate: Int(format.sampleRate), owner: state.capture, finishedAt: nil)
-            let journalDirectory = folder.appending(path: "journal")
+            let journalDirectory = LibraryFiles.journalDirectory(in: folder)
             try RecordingFileSystem.createProtectedDirectory(journalDirectory)
             let metadataBytes = Int64(try LibraryFiles.encode(manifest).count) + 64
             try capacity.reserve(metadataBytes)
@@ -199,10 +199,10 @@ public final class DictationCaptureWriter: Sendable {
         do { _ = try await journal.finish() }
         catch let incomplete as IncompleteDictationRecording<DictationCapture> { failure = incomplete.cause }
         catch { failure = error }
-        let actualMetadataBytes = Int64(try folder.appending(path: "journal/\(id.uuidString)/recording.json").resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
+        let actualMetadataBytes = Int64(try LibraryFiles.journalManifest(id, in: folder).resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
         if metadataBytes > actualMetadataBytes { capacity.release(metadataBytes - actualMetadataBytes) }
         metadataBytes = actualMetadataBytes
-        let pcm = folder.appending(path: "journal/\(id.uuidString)/audio.pcm")
+        let pcm = LibraryFiles.journalAudio(id, in: folder)
         capture.interrupted = failure != nil
         capture.finishedAt = .now
         do {
@@ -210,13 +210,13 @@ public final class DictationCaptureWriter: Sendable {
             try OpusOriginal.seal(pcm: pcm, sampleRate: rate, destination: original, capacity: capacity)
             capture.originalSHA256 = try LibraryFiles.hashFile(original)
             capture.originalByteCount = Int64(try original.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
-            try capacity.write(capture, to: folder.appending(path: "capture.json"))
-            try RecordingFileSystem.remove(folder.appending(path: "journal"))
+            try capacity.write(capture, to: LibraryFiles.captureFile(in: folder))
+            try RecordingFileSystem.remove(LibraryFiles.journalDirectory(in: folder))
             capacity.release(count + metadataBytes)
             sealed(id)
         } catch {
             capture.interrupted = true
-            try capacity.write(capture, to: folder.appending(path: "capture.json"))
+            try capacity.write(capture, to: LibraryFiles.captureFile(in: folder))
             throw IncompleteLibraryCapture(capture: capture, cause: error)
         }
         if let failure { throw IncompleteLibraryCapture(capture: capture, cause: failure) }

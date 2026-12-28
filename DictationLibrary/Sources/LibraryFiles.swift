@@ -48,6 +48,26 @@ struct LibraryFiles: Sendable {
         partition(account).appending(path: id.uuidString, directoryHint: .isDirectory)
     }
 
+    func profileFile(_ account: String) -> URL { partition(account).appending(path: "profile.json") }
+
+    static let captureFileName = "capture.json"
+    static let originalFileName = "original.caf"
+    static let resultsDirectoryName = "results"
+    static let outboxDirectoryName = "outbox"
+
+    static func captureFile(in folder: URL) -> URL { folder.appending(path: captureFileName) }
+    static func original(in folder: URL) -> URL { folder.appending(path: originalFileName) }
+    static func journalDirectory(in folder: URL) -> URL { folder.appending(path: "journal") }
+    static func journalAudio(_ id: UUID, in folder: URL) -> URL { DictationRecordingFormat.audioFile(for: id, in: journalDirectory(in: folder)) }
+    static func journalManifest(_ id: UUID, in folder: URL) -> URL { DictationRecordingFormat.manifestFile(for: id, in: journalDirectory(in: folder)) }
+    static func resultsDirectory(in folder: URL) -> URL { folder.appending(path: resultsDirectoryName) }
+    static func outboxDirectory(in folder: URL) -> URL { folder.appending(path: outboxDirectoryName) }
+    static func resultFile(_ id: UUID, in folder: URL) -> URL { resultFile(id, inDirectory: resultsDirectory(in: folder)) }
+    static func outboxFile(_ id: UUID, in folder: URL) -> URL { resultFile(id, inDirectory: outboxDirectory(in: folder)) }
+    static func resultFile(_ id: UUID, inDirectory directory: URL) -> URL { directory.appending(path: "\(id.uuidString).json") }
+
+    static func capture(in folder: URL) throws -> DictationCapture { try read(DictationCapture.self, at: captureFile(in: folder)) }
+
     static func write<T: Encodable>(_ value: T, to url: URL) throws {
         try RecordingFileSystem.createProtectedDirectory(url.deletingLastPathComponent())
         try RecordingFileSystem.replaceFile(url, with: encode(value))
@@ -58,7 +78,7 @@ struct LibraryFiles: Sendable {
     }
 
     static func resultFiles(in folder: URL) throws -> [URL] {
-        try resultFiles(inDirectory: folder.appending(path: "results"))
+        try resultFiles(inDirectory: resultsDirectory(in: folder))
     }
 
     static func resultFiles(inDirectory directory: URL) throws -> [URL] {
@@ -72,7 +92,7 @@ struct LibraryFiles: Sendable {
     }
 
     static func results(in folder: URL) throws -> [DictationResultVersion] {
-        try results(inDirectory: folder.appending(path: "results"))
+        try results(inDirectory: resultsDirectory(in: folder))
     }
 
     static func results(inDirectory directory: URL) throws -> [DictationResultVersion] {

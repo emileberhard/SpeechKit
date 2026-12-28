@@ -29,11 +29,11 @@ public final class DictationRecordingWriter<Owner: Codable & Sendable>: Sendable
             try RecordingFileSystem.createProtectedDirectory(folder)
             try RecordingFileSystem.syncDirectory(storeDirectory)
             try RecordingFileSystem.replaceFile(
-                folder.appending(path: DictationRecordingFormat.manifestFileName),
+                DictationRecordingFormat.manifestFile(in: folder),
                 with: encodedManifest
             )
             descriptor = try RecordingFileSystem.createAppendOnlyFile(
-                folder.appending(path: DictationRecordingFormat.audioFileName)
+                DictationRecordingFormat.audioFile(in: folder)
             )
             do {
                 try RecordingFileSystem.syncDirectory(folder)
@@ -132,7 +132,7 @@ public final class DictationRecordingWriter<Owner: Codable & Sendable>: Sendable
         }
         let (audioByteCount, failure) = state.withLock { ($0.audioByteCount, $0.failure) }
         try RecordingFileSystem.sync(handle.fileDescriptor)
-        let audioURL = folder.appending(path: DictationRecordingFormat.audioFileName)
+        let audioURL = DictationRecordingFormat.audioFile(in: folder)
         if let failure {
             let savedByteCount = try RecordingFileSystem.status(audioURL).map { $0.byteCount - $0.byteCount % MemoryLayout<Int16>.size } ?? 0
             guard savedByteCount > 0 else { throw failure }
@@ -145,7 +145,7 @@ public final class DictationRecordingWriter<Owner: Codable & Sendable>: Sendable
         var finished = manifest
         finished.finishedAt = Date()
         try RecordingFileSystem.replaceFile(
-            folder.appending(path: DictationRecordingFormat.manifestFileName),
+            DictationRecordingFormat.manifestFile(in: folder),
             with: DictationRecordingFormat.encode(finished)
         )
         return recording(wasInterrupted: false, audioURL: audioURL, audioByteCount: audioByteCount)

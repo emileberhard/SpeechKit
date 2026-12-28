@@ -133,7 +133,7 @@ public struct DictationRecordingStore<Owner: Codable & Sendable>: Sendable {
     }
 
     private func savedRecording(id: UUID, folder: URL) throws -> SavedRecording? {
-        let audioURL = folder.appending(path: DictationRecordingFormat.audioFileName)
+        let audioURL = DictationRecordingFormat.audioFile(in: folder)
         guard let audio = try RecordingFileSystem.status(audioURL) else { return nil }
         let audioByteCount = audio.byteCount - audio.byteCount % MemoryLayout<Int16>.size
         guard audioByteCount > 0 else { return nil }
@@ -165,7 +165,7 @@ public struct DictationRecordingStore<Owner: Codable & Sendable>: Sendable {
 
     private func readManifest(in folder: URL) throws -> Data? {
         do {
-            return try Data(contentsOf: folder.appending(path: DictationRecordingFormat.manifestFileName))
+            return try Data(contentsOf: DictationRecordingFormat.manifestFile(in: folder))
         } catch {
             guard RecordingFileSystem.isMissing(error) else { throw error }
             return nil

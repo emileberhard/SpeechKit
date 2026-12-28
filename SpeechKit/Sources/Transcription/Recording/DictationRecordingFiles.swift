@@ -2,10 +2,14 @@ import Foundation
 import os
 import Synchronization
 
-enum DictationRecordingFormat {
+package enum DictationRecordingFormat {
     static let version = 1
-    static let manifestFileName = "recording.json"
-    static let audioFileName = "audio.pcm"
+
+    package static func manifestFile(for id: UUID, in directory: URL) -> URL { manifestFile(in: folder(for: id, in: directory)) }
+    package static func audioFile(for id: UUID, in directory: URL) -> URL { audioFile(in: folder(for: id, in: directory)) }
+
+    static func manifestFile(in folder: URL) -> URL { folder.appending(path: "recording.json") }
+    static func audioFile(in folder: URL) -> URL { folder.appending(path: "audio.pcm") }
 
     static func folder(for id: UUID, in directory: URL) -> URL {
         directory.appending(path: id.uuidString, directoryHint: .isDirectory)
