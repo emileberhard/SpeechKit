@@ -143,7 +143,7 @@ public actor DictationArchive {
     private var journal: DeliveryJournal
 
     public init(directory: URL, capacityBytes: Int64, containerIdentifier: String) throws {
-        try self.init(directory: directory, capacityBytes: capacityBytes, cloud: BoundedCloud(cloud: CloudKitLibraryCloud(containerIdentifier: containerIdentifier)))
+        try self.init(directory: directory, capacityBytes: capacityBytes, cloud: CloudKitLibraryCloud.bounded(containerIdentifier: containerIdentifier))
     }
 
     init(directory: URL, capacityBytes: Int64, cloud: any LibraryCloud, chunkBytes: Int = DictationLibrarySchema.chunkBytes) throws {
@@ -334,7 +334,7 @@ public actor DictationArchive {
                     throw DictationLibraryError.invalidRecord(pending.lastPathComponent)
                 }
                 guard try await cloud.accountIdentifier() == account else { throw DictationLibraryError.accountChanged }
-                do { try await cloud.create([DictationLibrarySchema.record(type: DictationLibrarySchema.resultRecordType, name: DictationLibrarySchema.resultName(result.id), payload: payload, hash: LibraryFiles.hash(payload))]) }
+                do { try await cloud.create([DictationLibrarySchema.resultRecord(result.id, payload: payload)]) }
                 catch let error as DictationLibraryError { throw error }
                 catch { throw DictationLibraryError.cloudFailure(domain: (error as NSError).domain, code: (error as NSError).code) }
                 guard try await cloud.accountIdentifier() == account else { throw DictationLibraryError.accountChanged }
@@ -379,7 +379,7 @@ public actor DictationArchive {
                 missing.append(capture.id)
             }
             let payload = try Data(contentsOf: folder.appending(path: "capture.json"))
-            try await restoreRecord(DictationLibrarySchema.record(type: DictationLibrarySchema.captureRecordType, name: DictationLibrarySchema.captureName(capture.id), payload: payload, hash: LibraryFiles.hash(payload)), account: account)
+            try await restoreRecord(DictationLibrarySchema.captureRecord(capture.id, payload: payload), account: account)
             captureCount += 1
             resultCount += try await restoreResults(in: folder, account: account)
         }
@@ -396,7 +396,7 @@ public actor DictationArchive {
             let pending = folder.appending(path: "outbox/\(result.id.uuidString).json")
             let confirmed = folder.appending(path: "results/\(result.id.uuidString).json")
             let data = try Data(contentsOf: FileManager.default.fileExists(atPath: pending.path) ? pending : confirmed)
-            try await restoreRecord(DictationLibrarySchema.record(type: DictationLibrarySchema.resultRecordType, name: DictationLibrarySchema.resultName(result.id), payload: data, hash: LibraryFiles.hash(data)), account: account)
+            try await restoreRecord(DictationLibrarySchema.resultRecord(result.id, payload: data), account: account)
             count += 1
         }
         return count
@@ -411,9 +411,7 @@ public actor DictationArchive {
             let staging = folder.appending(path: "restore-\(UUID().uuidString).part")
             try write(bytes, to: staging)
             do {
-                let record = DictationLibrarySchema.record(type: DictationLibrarySchema.chunkRecordType, name: DictationLibrarySchema.chunkName(capture.id, index: index), payload: Data(), hash: LibraryFiles.hash(bytes))
-                record[DictationLibrarySchema.originalAssetKey] = CKAsset(fileURL: staging)
-                try await restoreRecord(record, account: account)
+                try await restoreRecord(DictationLibrarySchema.chunkRecord(capture.id, index: index, file: staging, hash: LibraryFiles.hash(bytes)), account: account)
                 try remove(staging)
             } catch {
                 try? remove(staging)
@@ -469,7 +467,7 @@ public actor DictationArchive {
         let chunkCount = Int((byteCount + Int64(chunkBytes) - 1) / Int64(chunkBytes))
         do {
             for index in 0..<chunkCount {
-                let bytes = try await cloud.originalChunk(CKRecord.ID(recordName: DictationLibrarySchema.chunkName(id, index: index), zoneID: DictationLibrarySchema.zone))
+                let bytes = try await cloud.originalChunk(DictationLibrarySchema.recordID(DictationLibrarySchema.chunkName(id, index: index)))
                 guard try await cloud.accountIdentifier() == account else { throw DictationLibraryError.accountChanged }
                 let expectedBytes = min(Int64(chunkBytes), byteCount - receivedBytes)
                 guard Int64(bytes.count) == expectedBytes else { throw DictationLibraryError.contentConflict(id.uuidString) }
@@ -632,7 +630,7 @@ public actor DictationArchive {
         let unpairedNames = Set(catalogs[partition.lastPathComponent]?.captures.filter { !$0.value.hasCapture }.map { DictationLibrarySchema.captureName($0.key) } ?? [])
         let names = problemNames.union(unpairedNames).sorted()
         guard !names.isEmpty else { return (0, 0, []) }
-        let ids = names.map { CKRecord.ID(recordName: $0, zoneID: DictationLibrarySchema.zone) }
+        let ids = names.map(DictationLibrarySchema.recordID)
         let fetched = try await cloud.records(ids, desiredKeys: DictationLibrarySchema.metadataKeys)
         guard try await cloud.accountIdentifier() == account else { throw DictationLibraryError.accountChanged }
         try beginMutation(partition)
@@ -716,7 +714,7 @@ public actor DictationArchive {
     }
 
     private func payloadOf<T: Decodable>(_ record: CKRecord, as type: T.Type) throws -> (value: T, data: Data) {
-        guard let data = record.encryptedValues["payload"] as? Data else { throw RecordProblem(kind: "invalidRecord") }
+        guard let data = record.encryptedValues[DictationLibrarySchema.payloadKey] as? Data else { throw RecordProblem(kind: "invalidRecord") }
         do { return (try DictationLibrarySchema.value(type, from: record), data) }
         catch DictationLibraryError.unsupportedVersion { throw RecordProblem(kind: "unsupportedVersion") }
         catch is DecodingError { throw RecordProblem(kind: "invalidRecord") }

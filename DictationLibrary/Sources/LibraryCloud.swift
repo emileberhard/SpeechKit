@@ -53,16 +53,32 @@ public enum DictationLibrarySchema {
         }
     }
 
+    static func recordID(_ name: String) -> CKRecord.ID { CKRecord.ID(recordName: name, zoneID: zone) }
+
+    static func captureRecord(_ id: UUID, payload: Data) -> CKRecord {
+        record(type: captureRecordType, name: captureName(id), payload: payload, hash: LibraryFiles.hash(payload))
+    }
+
+    static func resultRecord(_ id: UUID, payload: Data) -> CKRecord {
+        record(type: resultRecordType, name: resultName(id), payload: payload, hash: LibraryFiles.hash(payload))
+    }
+
+    static func chunkRecord(_ id: UUID, index: Int, file: URL, hash: String) -> CKRecord {
+        let record = record(type: chunkRecordType, name: chunkName(id, index: index), payload: Data(), hash: hash)
+        record[originalAssetKey] = CKAsset(fileURL: file)
+        return record
+    }
+
     static func record(type: String, name: String, payload: Data, hash: String) -> CKRecord {
-        let record = CKRecord(recordType: type, recordID: CKRecord.ID(recordName: name, zoneID: zone))
+        let record = CKRecord(recordType: type, recordID: recordID(name))
         record.encryptedValues[payloadKey] = payload
         record.encryptedValues[contentHashKey] = hash
         return record
     }
 
     static func value<T: Decodable>(_ type: T.Type, from record: CKRecord) throws -> T {
-        guard record.recordID.zoneID == zone, let payload = record.encryptedValues["payload"] as? Data,
-              record.encryptedValues["contentHash"] as? String == LibraryFiles.hash(payload) else {
+        guard record.recordID.zoneID == zone, let payload = record.encryptedValues[payloadKey] as? Data,
+              record.encryptedValues[contentHashKey] as? String == LibraryFiles.hash(payload) else {
             throw DictationLibraryError.invalidRecord(record.recordID.recordName)
         }
         return try LibraryFiles.decode(type, from: payload)
@@ -74,9 +90,15 @@ public enum DictationLibrarySchema {
 }
 
 struct CloudKitLibraryCloud: LibraryCloud {
+    static let recordsPerRequest = 200
+
     private let containerIdentifier: String
 
-    init(containerIdentifier: String) throws {
+    static func bounded(containerIdentifier: String) throws -> BoundedCloud {
+        BoundedCloud(cloud: try CloudKitLibraryCloud(containerIdentifier: containerIdentifier))
+    }
+
+    private init(containerIdentifier: String) throws {
         guard !containerIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw DictationLibraryError.invalidConfiguration
         }
@@ -118,9 +140,10 @@ struct CloudKitLibraryCloud: LibraryCloud {
 
     func profile() async throws -> DictationProfile? {
         let record: CKRecord
-        do { record = try await fetch { try await $0.record(for: CKRecord.ID(recordName: DictationLibrarySchema.profileRecordName, zoneID: DictationLibrarySchema.zone)) } }
+        do { record = try await fetch { try await $0.record(for: DictationLibrarySchema.recordID(DictationLibrarySchema.profileRecordName)) } }
         catch let error as CKError where error.code == .unknownItem || error.code == .zoneNotFound { return nil }
         var profile = try DictationLibrarySchema.value(DictationProfile.self, from: record)
+        let vocabularyKeys = ["text", "normalizedText", "createdAt", "modifiedAt", "isDeleted"]
         var cursor: CKQueryOperation.Cursor?
         var terms: [(Date, String, String)] = []
         repeat {
@@ -128,9 +151,9 @@ struct CloudKitLibraryCloud: LibraryCloud {
             let currentCursor = cursor
             page = try await fetch { database in
                 let page = if let currentCursor {
-                    try await database.records(continuingMatchFrom: currentCursor, desiredKeys: ["text", "normalizedText", "createdAt", "modifiedAt", "isDeleted"], resultsLimit: 200)
+                    try await database.records(continuingMatchFrom: currentCursor, desiredKeys: vocabularyKeys, resultsLimit: Self.recordsPerRequest)
                 } else {
-                    try await database.records(matching: CKQuery(recordType: "VocabularyEntry", predicate: NSPredicate(value: true)), inZoneWith: DictationLibrarySchema.zone, desiredKeys: ["text", "normalizedText", "createdAt", "modifiedAt", "isDeleted"], resultsLimit: 200)
+                    try await database.records(matching: CKQuery(recordType: "VocabularyEntry", predicate: NSPredicate(value: true)), inZoneWith: DictationLibrarySchema.zone, desiredKeys: vocabularyKeys, resultsLimit: Self.recordsPerRequest)
                 }
                 for (_, result) in page.matchResults { _ = try result.get() }
                 return page
@@ -151,7 +174,7 @@ struct CloudKitLibraryCloud: LibraryCloud {
     }
 
     func saveProfile(_ profile: DictationProfile) async throws {
-        let id = CKRecord.ID(recordName: DictationLibrarySchema.profileRecordName, zoneID: DictationLibrarySchema.zone)
+        let id = DictationLibrarySchema.recordID(DictationLibrarySchema.profileRecordName)
         let record: CKRecord
         do { record = try await configured { try await $0.record(for: id) } }
         catch let error as CKError where error.code == .unknownItem {
@@ -160,8 +183,8 @@ struct CloudKitLibraryCloud: LibraryCloud {
         var preferences = profile
         preferences.dictionary = []
         let payload = try LibraryFiles.encode(preferences)
-        record.encryptedValues["payload"] = payload
-        record.encryptedValues["contentHash"] = LibraryFiles.hash(payload)
+        record.encryptedValues[DictationLibrarySchema.payloadKey] = payload
+        record.encryptedValues[DictationLibrarySchema.contentHashKey] = LibraryFiles.hash(payload)
         _ = try await configured { try await $0.modifyRecords(saving: [record], deleting: [], savePolicy: .ifServerRecordUnchanged, atomically: true).saveResults[id]?.get() }
     }
 
@@ -214,8 +237,8 @@ struct CloudKitLibraryCloud: LibraryCloud {
 
     func missing(_ ids: [CKRecord.ID]) async throws -> Set<CKRecord.ID> {
         var missing: Set<CKRecord.ID> = []
-        for start in stride(from: 0, to: ids.count, by: 200) {
-            let batch = Array(ids[start..<min(start + 200, ids.count)])
+        for start in stride(from: 0, to: ids.count, by: Self.recordsPerRequest) {
+            let batch = Array(ids[start..<min(start + Self.recordsPerRequest, ids.count)])
             let results: [CKRecord.ID: Result<CKRecord, any Error>]
             do { results = try await fetch {
                 let results = try await $0.records(for: batch, desiredKeys: [])
@@ -239,8 +262,8 @@ struct CloudKitLibraryCloud: LibraryCloud {
 
     func records(_ ids: [CKRecord.ID], desiredKeys: [String]) async throws -> [CKRecord.ID: CKRecord] {
         var found: [CKRecord.ID: CKRecord] = [:]
-        for start in stride(from: 0, to: ids.count, by: 200) {
-            let batch = Array(ids[start..<min(start + 200, ids.count)])
+        for start in stride(from: 0, to: ids.count, by: Self.recordsPerRequest) {
+            let batch = Array(ids[start..<min(start + Self.recordsPerRequest, ids.count)])
             let results: [CKRecord.ID: Result<CKRecord, any Error>]
             do { results = try await fetch {
                 let results = try await $0.records(for: batch, desiredKeys: desiredKeys)
@@ -268,7 +291,7 @@ struct CloudKitLibraryCloud: LibraryCloud {
         let previous = try token.map { try NSKeyedUnarchiver.unarchivedObject(ofClass: CKServerChangeToken.self, from: $0) }.flatMap { $0 }
         do {
             let page = try await fetch {
-                let page = try await $0.recordZoneChanges(inZoneWith: DictationLibrarySchema.zone, since: previous, desiredKeys: desiredKeys, resultsLimit: 200)
+                let page = try await $0.recordZoneChanges(inZoneWith: DictationLibrarySchema.zone, since: previous, desiredKeys: desiredKeys, resultsLimit: Self.recordsPerRequest)
                 for result in page.modificationResultsByID.values { _ = try result.get() }
                 return page
             }
@@ -290,7 +313,7 @@ struct CloudKitLibraryCloud: LibraryCloud {
         guard record.recordType == DictationLibrarySchema.chunkRecordType,
               let asset = record[DictationLibrarySchema.originalAssetKey] as? CKAsset, let url = asset.fileURL else { throw DictationLibraryError.invalidRecord(id.recordName) }
         let bytes = try Data(contentsOf: url)
-        guard record.encryptedValues["contentHash"] as? String == LibraryFiles.hash(bytes) else { throw DictationLibraryError.contentConflict(id.recordName) }
+        guard record.encryptedValues[DictationLibrarySchema.contentHashKey] as? String == LibraryFiles.hash(bytes) else { throw DictationLibraryError.contentConflict(id.recordName) }
         return bytes
     }
 }

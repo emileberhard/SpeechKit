@@ -4,7 +4,6 @@ import Foundation
 struct BoundedCloud: LibraryCloud {
     private static let callLimit = Duration.seconds(90)
     private static let slowestBytesPerSecond: Int64 = 16 * 1_024
-    private static let recordsPerRequest = 200
 
     let cloud: any LibraryCloud
     var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
@@ -52,10 +51,10 @@ struct BoundedCloud: LibraryCloud {
         try await bounded(Self.limit(bytes: Self.assetBytes(records))) { try await cloud.create(records) }
     }
     func missing(_ ids: [CKRecord.ID]) async throws -> Set<CKRecord.ID> {
-        try await bounded(Self.limit(requests: ids.count / Self.recordsPerRequest + 1)) { try await cloud.missing(ids) }
+        try await bounded(Self.limit(requests: ids.count / CloudKitLibraryCloud.recordsPerRequest + 1)) { try await cloud.missing(ids) }
     }
     func records(_ ids: [CKRecord.ID], desiredKeys: [String]) async throws -> [CKRecord.ID: CKRecord] {
-        try await bounded(Self.limit(requests: ids.count / Self.recordsPerRequest + 1)) { try await cloud.records(ids, desiredKeys: desiredKeys) }
+        try await bounded(Self.limit(requests: ids.count / CloudKitLibraryCloud.recordsPerRequest + 1)) { try await cloud.records(ids, desiredKeys: desiredKeys) }
     }
     func changes(since token: Data?, desiredKeys: [String]) async throws -> LibraryCloudPage {
         try await bounded { try await cloud.changes(since: token, desiredKeys: desiredKeys) }

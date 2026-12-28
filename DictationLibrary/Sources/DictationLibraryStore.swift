@@ -155,7 +155,7 @@ public actor DictationLibraryStore {
     private var outcomeObservers: [UUID: AsyncStream<DictationPublicationOutcome>.Continuation] = [:]
 
     public init(directory: URL, source: String, capacityBytes: Int64, containerIdentifier: String, recent: DictationRecentSharing? = nil) throws {
-        try self.init(directory: directory, source: source, capacityBytes: capacityBytes, cloud: BoundedCloud(cloud: CloudKitLibraryCloud(containerIdentifier: containerIdentifier)), schedule: .live, resultWindow: .seconds(10), recent: recent)
+        try self.init(directory: directory, source: source, capacityBytes: capacityBytes, cloud: CloudKitLibraryCloud.bounded(containerIdentifier: containerIdentifier), schedule: .live, resultWindow: .seconds(10), recent: recent)
     }
 
     init(directory: URL, source: String, capacityBytes: Int64, cloud: any LibraryCloud, chunkBytes: Int = DictationLibrarySchema.chunkBytes, schedule: PublicationSchedule? = nil,
@@ -941,7 +941,7 @@ public actor DictationLibraryStore {
                 batchBytes += item.originalByteCount ?? 0
             }
             let missing: Set<CKRecord.ID>
-            do { missing = try await cloud.missing(batch.flatMap(\.names).map { CKRecord.ID(recordName: $0, zoneID: DictationLibrarySchema.zone) }) }
+            do { missing = try await cloud.missing(batch.flatMap(\.names).map { DictationLibrarySchema.recordID($0) }) }
             catch is CancellationError { throw CancellationError() }
             catch {
                 let failure = cloudError(error)
@@ -1178,7 +1178,7 @@ public actor DictationLibraryStore {
         let capture = item.capture
         guard let byteCount = capture.originalByteCount, byteCount > 0 else { throw DictationLibraryError.invalidCapture(capture.id) }
         let folder = item.folder
-        let missingChunks = Self.chunkNames(capture.id, byteCount: byteCount, chunkBytes: chunkBytes).enumerated().filter { !item.acknowledged.contains($0.element) }
+        let missingChunks = Self.chunkNames(capture.id, byteCount: byteCount, chunkBytes: chunkBytes).enumerated().filter { !item.acknowledged.contains($0.element) }.map(\.offset)
         let captureName = DictationLibrarySchema.captureName(capture.id)
         let original = folder.appending(path: "original.caf")
         let released = FileManager.default.fileExists(atPath: folder.appending(path: Self.releaseMarker).path) && !FileManager.default.fileExists(atPath: original.path)
@@ -1189,7 +1189,7 @@ public actor DictationLibraryStore {
         var staged: [URL] = []
         defer { for file in staged { try? FileManager.default.removeItem(at: file) } }
         if !released {
-            for (index, name) in missingChunks {
+            for index in missingChunks {
                 if !records.isEmpty {
                     try await publish(records, lease: lease, folder: folder)
                     records = []
@@ -1201,15 +1201,12 @@ public actor DictationLibraryStore {
                     throw DictationLibraryError.contentConflict(capture.id.uuidString)
                 }
                 guard receipts == receiptGeneration else { throw ReceiptsReset() }
-                let record = DictationLibrarySchema.record(type: DictationLibrarySchema.chunkRecordType, name: name, payload: Data(), hash: hash)
-                record[DictationLibrarySchema.originalAssetKey] = CKAsset(fileURL: staging)
-                records.append(record)
+                records.append(DictationLibrarySchema.chunkRecord(capture.id, index: index, file: staging, hash: hash))
             }
         }
         guard receipts == receiptGeneration else { throw ReceiptsReset() }
         if !item.acknowledged.contains(captureName) {
-            let payload = try LibraryFiles.encode(capture.publishedForm)
-            records.append(DictationLibrarySchema.record(type: DictationLibrarySchema.captureRecordType, name: captureName, payload: payload, hash: LibraryFiles.hash(payload)))
+            records.append(DictationLibrarySchema.captureRecord(capture.id, payload: try LibraryFiles.encode(capture.publishedForm)))
         }
         var parents: [CKRecord] = []
         var selectedInFlight = false
@@ -1223,7 +1220,7 @@ public actor DictationLibraryStore {
                 let data = try Data(contentsOf: url)
                 let result = try LibraryFiles.decode(DictationResultVersion.self, from: data)
                 guard result.id == id, result.captureID == capture.id else { throw DictationLibraryError.invalidRecord(name) }
-                let record = DictationLibrarySchema.record(type: DictationLibrarySchema.resultRecordType, name: name, payload: data, hash: LibraryFiles.hash(data))
+                let record = DictationLibrarySchema.resultRecord(id, payload: data)
                 if result.delivery == .unfiltered { parents.append(record) }
                 else if inFlightRecords.contains(name) { selectedInFlight = true }
                 else {
@@ -1330,7 +1327,7 @@ public actor DictationLibraryStore {
                 if publishing { publishAgain = true } else { scheduleRetryUnlessPending() }
             }
         }
-        return try await publish([DictationLibrarySchema.record(type: DictationLibrarySchema.resultRecordType, name: DictationLibrarySchema.resultName(id), payload: data, hash: LibraryFiles.hash(data))], lease: lease, folder: folder)
+        return try await publish([DictationLibrarySchema.resultRecord(id, payload: data)], lease: lease, folder: folder)
     }
 
     private static func hasRecoverableAudio(_ folder: URL, id: UUID) -> Bool {
