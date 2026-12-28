@@ -438,6 +438,10 @@ public actor DictationArchive {
     public func original(for id: UUID) async throws -> URL {
         let account = try await verifiedAccount()
         _ = try await loadedCatalog(files.partition(account))
+        return try await original(for: id, account: account)
+    }
+
+    private func original(for id: UUID, account: String) async throws -> URL {
         let key = "\(account)/\(id.uuidString)"
         if let task = downloads[key] { return try await task.value }
         let task = Task { try await downloadOriginal(id, account: account) }
@@ -501,12 +505,20 @@ public actor DictationArchive {
         return destination
     }
 
-    private func attemptOriginal(for id: UUID) async -> (UUID, Result<URL, any Error>) {
-        do { return (id, .success(try await original(for: id))) } catch { return (id, .failure(error)) }
+    private func attemptOriginal(for id: UUID, account: String) async throws -> (UUID, Result<URL, any Error>) {
+        try Task.checkCancellation()
+        do {
+            guard try await verifiedAccount() == account else { throw DictationLibraryError.accountChanged }
+            return (id, .success(try await original(for: id, account: account)))
+        } catch {
+            guard !(error is CancellationError) else { throw error }
+            return (id, .failure(error))
+        }
     }
 
     @discardableResult public func retainAllOriginals() async throws -> DictationReplicationReport {
-        let partition = files.partition(try await verifiedAccount())
+        let account = try await verifiedAccount()
+        let partition = files.partition(account)
         let catalog = try await loadedCatalog(partition)
         var fetched = 0
         let present = catalog.captures.values.count { $0.hasCapture && $0.hasOriginal }
@@ -517,7 +529,7 @@ public actor DictationArchive {
         try beginMutation(partition)
         defer { endMutation(partition) }
         try await withThrowingTaskGroup(of: (UUID, Result<URL, any Error>).self) { group in
-            for id in missing.prefix(Self.concurrentOriginals) { group.addTask { await self.attemptOriginal(for: id) } }
+            for id in missing.prefix(Self.concurrentOriginals) { group.addTask { try await self.attemptOriginal(for: id, account: account) } }
             var waiting = missing.dropFirst(Self.concurrentOriginals)
             for try await (id, result) in group {
                 do {
@@ -531,7 +543,7 @@ public actor DictationArchive {
                 } catch {
                     failures[id] = String(describing: error)
                 }
-                if !exceeded, let next = waiting.popFirst() { group.addTask { await self.attemptOriginal(for: next) } }
+                if !exceeded, let next = waiting.popFirst() { group.addTask { try await self.attemptOriginal(for: next, account: account) } }
             }
         }
         return DictationReplicationReport(fetchedCount: fetched, presentCount: present, failures: failures, capacityExceeded: exceeded)

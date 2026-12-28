@@ -178,7 +178,6 @@ import Testing
         #expect(afterOlderBuild.entries.first?.results.map(\.id).contains(olderBuildResult.id) == true)
         try await reopened.publishPendingResults(session: session)
         #expect(await fixture.cloud.resultRecordNames().contains(DictationLibrarySchema.resultName(olderBuildResult.id)))
-
     }
 
     @Test func aFullReplicaKeepsNewTextAndStillCatchesUp() async throws {

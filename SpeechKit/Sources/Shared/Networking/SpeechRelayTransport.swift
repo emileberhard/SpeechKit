@@ -5,7 +5,6 @@ public final class SpeechRelayTransport: Sendable, Equatable {
     enum SessionKind: Sendable {
         case realtime
         case batch
-        case streaming
     }
 
     private let configure: @Sendable (URLSessionConfiguration) -> Void

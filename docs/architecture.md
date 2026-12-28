@@ -8,6 +8,10 @@ CloudKit-acknowledged originals within half its cap, so capture never depends
 on an app remembering to free uploaded audio.
 
 Provider adapters encode each API and define the finalization contract.
+One WebSocket connection implementation owns readiness, transport failures and
+shutdown. Its decoder lives only for that socket, so reconnecting discards
+the old transcript and commit state. An OpenAI transcription failure ends
+the stream even if a final commit is outstanding.
 `SpeechProviderAccess` and the shared URLSession factory own authorization and
 transport customization. Audio processing takes values; lifecycle owners bound
 buffers and make cancellation and teardown explicit.
@@ -94,11 +98,10 @@ Every target builds with `NonisolatedNonsendingByDefault`, the semantics all
 current consumers already use for their own code. Nonisolated async APIs run
 on the caller's actor, so callers keep non-Sendable state without crossing an
 isolation boundary and avoid a hop for request setup and waiting. Work that
-grows with a payload stays off that actor through `@concurrent`: multipart and
-base64 request bodies, cleanup images, recording and capture files, and archive
-chunk reads. Keeping the old default would hop on every call; marking every
-function `@concurrent`, as the migration fix-its do, would keep the hop without
-documenting which work needs it.
+grows with a payload stays off that actor through `@concurrent`: multipart
+bodies, recording and capture files, and archive chunk reads. Keeping the old
+default would hop on every call; marking every function `@concurrent`, as the
+migration fix-its do, would keep the hop without documenting which work needs it.
 
 ## Build and release ownership
 
@@ -174,6 +177,11 @@ different identity, expected captures keep waiting and publish when the real
 identity returns.
 
 ## Reader catalog
+
+A bulk download belongs to the account that supplied the catalog. Each worker
+checks that account before joining a download keyed by account and capture.
+A change of account stops the pass. Each downloaded chunk still needs an
+identity check and the original still needs a matching hash before installation.
 
 `DictationArchive` keeps a derived catalog per account partition
 (`catalog.plist`): each capture's result and outbox IDs, whether its original is

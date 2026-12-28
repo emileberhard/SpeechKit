@@ -21,19 +21,17 @@ struct RealtimeTranscriptionIntegrationTests {
     )
     private let realtimeVocabulary = ["SpeechKit", "Stockholm", "dictation"]
 
-    @Test(arguments: [AssemblyAIRealtimeMode.balanced, .maximumAccuracy])
-    func assemblyAIUniversal35ProPreservesTheAbruptEnding(mode: AssemblyAIRealtimeMode) async throws {
+    @Test func assemblyAIUniversal35ProPreservesTheAbruptEnding() async throws {
         try requireIntegrationEnabled()
         let configuration = try AssemblyAIRealtimeSessionConfiguration(
             access: IntegrationAccess.provider("assemblyai"),
             keyterms: AssemblyAIRealtimeSessionConfiguration.compatibleKeyterms(from: realtimeVocabulary),
-            languageHints: ["en"],
-            mode: mode
+            languageHints: ["en"]
         )
 
         try await assertTranscribesFixture(
             AssemblyAIRealtimeSession(configuration: configuration),
-            providerName: "AssemblyAI universal-3-5-pro (\(mode.rawValue))"
+            providerName: "AssemblyAI universal-3-5-pro"
         )
     }
 
@@ -149,13 +147,14 @@ struct RealtimeTranscriptionIntegrationTests {
         #expect(!transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
-    @Test(arguments: [true, false])
-    func elevenLabsScribeV2RealtimePreservesTheAbruptEnding(includeTimestamps: Bool) async throws {
+    @Test(arguments: [true, false], [16_000, 24_000])
+    func elevenLabsScribeV2RealtimePreservesTheAbruptEnding(includeTimestamps: Bool, sampleRate: Int) async throws {
         try requireIntegrationEnabled()
         let configuration = try ElevenLabsRealtimeSessionConfiguration(
             access: IntegrationAccess.provider("elevenlabs"),
             keyterms: ElevenLabsRealtimeSessionConfiguration.compatibleKeyterms(from: realtimeVocabulary),
             languageHints: ["sv", "en"],
+            sampleRate: sampleRate,
             includeTimestamps: includeTimestamps
         )
 

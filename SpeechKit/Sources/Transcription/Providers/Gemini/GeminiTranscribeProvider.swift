@@ -2,20 +2,10 @@ import Foundation
 
 public struct GeminiTranscribeProviderConfiguration: Sendable {
     public let access: SpeechProviderAccess
-    public let modelID: String
     public let mode: GeminiTranscriptionMode
 
-    public init(
-        access: SpeechProviderAccess,
-        modelID: String = "gemini-3.5-transcribe",
-        mode: GeminiTranscriptionMode = .verbatim
-    ) throws {
-        guard !modelID.isEmpty else {
-            throw SpeechKitError.invalidConfiguration("Gemini transcription model is required")
-        }
-
+    public init(access: SpeechProviderAccess, mode: GeminiTranscriptionMode = .verbatim) {
         self.access = access
-        self.modelID = modelID
         self.mode = mode
     }
 }
@@ -54,7 +44,7 @@ extension GeminiTranscribeProvider {
     }
 
     private func upload(_ audio: TranscriptionAudio) async throws -> GeminiTranscribeAPI.UploadResponse.File {
-        var startRequest = try authenticatedRequest(url: Endpoints.upload)
+        var startRequest = try configuration.access.request(upstream: Endpoints.upload)
         startRequest.httpMethod = "POST"
         startRequest.setValue("resumable", forHTTPHeaderField: "X-Goog-Upload-Protocol")
         startRequest.setValue("start", forHTTPHeaderField: "X-Goog-Upload-Command")
@@ -68,7 +58,7 @@ extension GeminiTranscribeProvider {
         )
 
         let (_, startResponse) = try await perform(startRequest)
-        var uploadRequest = try authenticatedRequest(url: try resumableUploadURL(from: startResponse))
+        var uploadRequest = try configuration.access.request(upstream: try resumableUploadURL(from: startResponse))
         uploadRequest.httpMethod = "POST"
         uploadRequest.setValue(String(audio.data.count), forHTTPHeaderField: "Content-Length")
         uploadRequest.setValue("0", forHTTPHeaderField: "X-Goog-Upload-Offset")
@@ -97,7 +87,7 @@ extension GeminiTranscribeProvider {
         request: TranscriptionRequest
     ) throws -> URLRequest {
         let body = GeminiTranscribeAPI.InteractionRequest(
-            model: configuration.modelID,
+            model: "gemini-3.5-transcribe",
             input: [.init(uri: fileURI, mimeType: request.audio.mimeType)],
             generationConfig: .init(
                 transcriptionConfig: .init(
@@ -108,7 +98,7 @@ extension GeminiTranscribeProvider {
             )
         )
 
-        var urlRequest = try authenticatedRequest(url: Endpoints.interactions)
+        var urlRequest = try configuration.access.request(upstream: Endpoints.interactions)
         urlRequest.httpMethod = "POST"
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         urlRequest.httpBody = try JSONEncoder().encode(body)
@@ -120,7 +110,7 @@ extension GeminiTranscribeProvider {
             throw SpeechKitError.invalidResponse
         }
 
-        var request = try authenticatedRequest(url: Endpoints.files.appending(path: String(fileID)))
+        var request = try configuration.access.request(upstream: Endpoints.files.appending(path: String(fileID)))
         request.httpMethod = "DELETE"
         _ = try await perform(request)
     }
@@ -135,11 +125,7 @@ extension GeminiTranscribeProvider {
         return url
     }
 
-    private func authenticatedRequest(url: URL) throws -> URLRequest {
-        try configuration.access.request(upstream: url)
-    }
-
-    private func perform(_ request: URLRequest) async throws -> (data: Data, response: HTTPURLResponse) {
+    private func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         try await configuration.access.send(request, over: session)
     }
 }

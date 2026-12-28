@@ -1,7 +1,6 @@
 import CryptoKit
 import Foundation
 import Network
-import OSLog
 import Testing
 @testable import SpeechKit
 
@@ -25,19 +24,13 @@ struct SpeechRelayTests {
         }
     }
 
-    @Test func realtimeSessionsConnectThroughTheRelayWithoutProviderCredentials() async throws {
-        let openAI = try await OpenAIRealtimeSession(
-            configuration: .init(access: Self.relay("openai"))
-        ).makeWebSocketRequest()
-        let elevenLabs = try await ElevenLabsRealtimeSession(
-            configuration: .init(access: Self.relay("elevenlabs"))
-        ).makeWebSocketRequest(languageCode: "sv")
-        let gemini = try await GeminiRealtimeSession(
-            configuration: .init(access: Self.relay("gemini"))
-        ).makeWebSocketRequest()
-        let assemblyAI = try await AssemblyAIRealtimeSession(
-            configuration: .init(access: Self.relay("assemblyai"))
-        ).makeWebSocketRequest(languageCode: nil)
+    @Test func realtimeSessionsConnectThroughTheRelayWithoutProviderCredentials() throws {
+        let openAI = try OpenAIRealtimeSession(configuration: .init(access: Self.relay("openai"))).webSocketRequest()
+        let elevenLabs = try ElevenLabsRealtimeSession(
+            configuration: .init(access: Self.relay("elevenlabs"), languageHints: ["sv"])
+        ).webSocketRequest()
+        let gemini = try GeminiRealtimeSession(configuration: .init(access: Self.relay("gemini"))).webSocketRequest()
+        let assemblyAI = try AssemblyAIRealtimeSession(configuration: .init(access: Self.relay("assemblyai"))).webSocketRequest()
 
         #expect(openAI.url?.absoluteString == "wss://gateway.test:8787/speech/openai/v1/realtime?intent=transcription")
         #expect(
@@ -45,37 +38,37 @@ struct SpeechRelayTests {
                 == "wss://gateway.test:8787/speech/gemini/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
         )
         #expect(elevenLabs.url?.path == "/speech/elevenlabs/v1/speech-to-text/realtime")
-        #expect(Self.queryValue("language_code", in: elevenLabs) == "sv")
-        #expect(Self.queryValue("model_id", in: elevenLabs) == "scribe_v2_realtime")
+        #expect(elevenLabs.queryValue("language_code") == "sv")
+        #expect(elevenLabs.queryValue("model_id") == "scribe_v2_realtime")
         #expect(assemblyAI.url?.path == "/speech/assemblyai/v3/ws")
-        #expect(Self.queryValue("speech_model", in: assemblyAI) == "universal-3-5-pro")
+        #expect(assemblyAI.queryValue("speech_model") == "universal-3-5-pro")
 
         for request in [openAI, elevenLabs, gemini, assemblyAI] {
             #expect(request.url?.scheme == "wss")
             #expect(request.url?.host == "gateway.test")
             #expect(request.url?.port == 8787)
-            #expect(Self.queryValue("key", in: request) == nil)
+            #expect(request.queryValue("key") == nil)
             #expect(request.allHTTPHeaderFields == ["Authorization": "Bearer rc1.installation"])
         }
     }
 
-    @Test func plainHTTPRelayUsesPlainWebSocketAndIgnoresTrailingSlash() async throws {
+    @Test func plainHTTPRelayUsesPlainWebSocketAndIgnoresTrailingSlash() throws {
         let access = SpeechProviderAccess.relay(
             try SpeechRelay(baseURL: URL(string: "http://gateway.internal.test:8787/speech/openai/")!, bearerToken: "rc1.token")
         )
-        let request = try await OpenAIRealtimeSession(configuration: .init(access: access)).makeWebSocketRequest()
+        let request = try OpenAIRealtimeSession(configuration: .init(access: access)).webSocketRequest()
 
         #expect(request.url?.absoluteString == "ws://gateway.internal.test:8787/speech/openai/v1/realtime?intent=transcription")
     }
 
     @Test func disconnectingCannotEndTheNextStream() async throws {
         func reconnect(
-            _ connection: isolated RealtimeWebSocketConnection<Data>,
+            _ connection: isolated RealtimeWebSocketConnection,
             to request: URLRequest
-        ) async throws -> AsyncThrowingStream<Data, Error> {
-            _ = try await connection.connect(request: request)
+        ) async throws -> AsyncThrowingStream<RealtimeTranscriptionEvent, Error> {
+            _ = try connection.connect(request, decoder: TextDecoder())
             connection.disconnect()
-            return try await connection.connect(request: request, initialMessage: "setup")
+            return try await connection.connect(request, decoder: TextDecoder(), setup: ["setup"])
         }
 
         let server = try OneShotWebSocketServer { request in
@@ -83,17 +76,17 @@ struct SpeechRelayTests {
         }
         let port = try await server.start()
         defer { server.stop() }
-        let connection = Self.webSocketConnection(relay: nil)
+        let connection = RealtimeWebSocketConnection(provider: "Relay test", access: try .testRouter(), pingInterval: nil)
         let request = URLRequest(url: URL(string: "ws://127.0.0.1:\(port)/")!)
         let stream = try await reconnect(connection, to: request)
         var events = stream.makeAsyncIterator()
         let received = try await events.next()
         await connection.disconnect()
-        #expect(received == Data("ok".utf8))
+        #expect(received == .committedTranscript("ok"))
     }
 
     @Test func surfacesARejectedWebSocketUpgradeAsItsHTTPStatus() async throws {
-        let error = try await Self.webSocketFailure(relay: Self.speechRelay("openai")) { _ in
+        let error = try await Self.webSocketFailure(access: Self.relay("openai")) { _ in
             Data("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
         }
         guard case .webSocketHandshakeFailed(401) = error else {
@@ -103,7 +96,7 @@ struct SpeechRelayTests {
     }
 
     @Test func surfacesTheServerCloseCodeAndReason() async throws {
-        let error = try await Self.webSocketFailure(relay: Self.speechRelay("openai")) { request in
+        let error = try await Self.webSocketFailure(access: Self.relay("openai")) { request in
             Self.upgradeResponse(for: request) + Self.closeFrame(code: 4403, reason: "notPermitted")
         }
         guard case .webSocketClosed(4403, "notPermitted") = error else {
@@ -123,75 +116,50 @@ struct SpeechRelayTests {
                 + Self.closeFrame(code: 4401, reason: "speech-relay-rejection:unauthorized")
         }
 
-        let relayedUpgrade = try await Self.webSocketFailure(relay: Self.speechRelay("openai"), respond: refusedUpgrade)
+        let relayedUpgrade = try await Self.webSocketFailure(access: Self.relay("openai"), respond: refusedUpgrade)
         guard case .relayRejected("providerNotConfigured") = relayedUpgrade else {
             Issue.record("Expected the relay rejection, got \(relayedUpgrade)")
             return
         }
-        let relayedClose = try await Self.webSocketFailure(relay: Self.speechRelay("openai"), respond: closed)
+        let relayedClose = try await Self.webSocketFailure(access: Self.relay("openai"), respond: closed)
         guard case .relayRejected("unauthorized") = relayedClose else {
             Issue.record("Expected the relay rejection, got \(relayedClose)")
             return
         }
 
-        let routedUpgrade = try await Self.webSocketFailure(relay: nil, respond: refusedUpgrade)
+        let routedUpgrade = try await Self.webSocketFailure(access: .testRouter(), respond: refusedUpgrade)
         guard case .webSocketHandshakeFailed(503) = routedUpgrade else {
             Issue.record("A router connection must not read relay markers, got \(routedUpgrade)")
             return
         }
-        let routedClose = try await Self.webSocketFailure(relay: nil, respond: closed)
+        let routedClose = try await Self.webSocketFailure(access: .testRouter(), respond: closed)
         guard case .webSocketClosed(4401, "speech-relay-rejection:unauthorized") = routedClose else {
             Issue.record("A router connection must not read relay markers, got \(routedClose)")
             return
         }
     }
 
-    private static func speechRelay(_ provider: String) throws -> SpeechRelay {
-        try SpeechRelay(
+    private static func relay(_ provider: String) throws -> SpeechProviderAccess {
+        .relay(try SpeechRelay(
             baseURL: URL(string: "https://gateway.test:8787/speech/\(provider)")!,
             bearerToken: "rc1.installation"
-        )
-    }
-
-    private static func relay(_ provider: String) throws -> SpeechProviderAccess {
-        .relay(try speechRelay(provider))
-    }
-
-    private static func queryValue(_ name: String, in request: URLRequest) -> String? {
-        request.url
-            .flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?
-            .queryItems?
-            .first { $0.name == name }?
-            .value
+        ))
     }
 
     private static func webSocketFailure(
-        relay: SpeechRelay?,
+        access: SpeechProviderAccess,
         respond: @escaping @Sendable (String) -> Data
     ) async throws -> SpeechKitError {
         let server = try OneShotWebSocketServer(respond: respond)
         let port = try await server.start()
         defer { server.stop() }
         return try await #require(throws: SpeechKitError.self) {
-            let connection = webSocketConnection(relay: relay)
-            let stream = try await connection.connect(request: URLRequest(url: URL(string: "ws://127.0.0.1:\(port)/")!))
+            let connection = RealtimeWebSocketConnection(provider: "Relay test", access: access, pingInterval: nil)
+            let stream = try await connection.connect(
+                URLRequest(url: URL(string: "ws://127.0.0.1:\(port)/")!), decoder: TextDecoder()
+            )
             for try await _ in stream {}
         }
-    }
-
-    private static func webSocketConnection(relay: SpeechRelay?) -> RealtimeWebSocketConnection<Data> {
-        RealtimeWebSocketConnection(
-            providerName: "Relay test",
-            logger: Logger(subsystem: "SpeechKitTests", category: "SpeechRelayTests"),
-            session: URLSession(configuration: .ephemeral),
-            relay: relay,
-            decodeEvent: { $0 },
-            isReadyEvent: { _ in true },
-            alreadyConnectedError: SpeechKitError.invalidResponse,
-            notConnectedError: SpeechKitError.invalidResponse,
-            invalidMessageError: { SpeechKitError.providerFailure($0) },
-            pingInterval: nil
-        )
     }
 
     private static func upgradeResponse(for request: String) -> Data {
@@ -219,9 +187,7 @@ extension ProviderHTTPTests {
     func providersUseTheirAccessTransportAndShareItsSessions(router: Bool) async throws {
         respond { request, _ in
             let body: String
-            if request.url?.path.hasSuffix(":generateContent") == true {
-                body = #"{"candidates":[{"content":{"parts":[{"text":"Hej Stockholm."}]}}]}"#
-            } else if request.url?.path.hasSuffix(":transcribe") == true {
+            if request.url?.path.hasSuffix(":transcribe") == true {
                 body = #"{"combinedPhrases":[{"text":"Hej Stockholm."}]}"#
             } else {
                 body = #"{"text":"Hej Stockholm."}"#
@@ -233,21 +199,18 @@ extension ProviderHTTPTests {
         }
 
         let openAI = OpenAITranscriptionProvider(configuration: try .init(access: access("openai"), model: "gpt-4o-transcribe"))
-        let gemini = GeminiTranscriptionProvider(configuration: try .init(access: access("gemini")))
         #expect(try await openAI.transcribe(Self.transcriptionRequest(fileExtension: "m4a")).text == "Hej Stockholm.")
-        #expect(try await gemini.transcribe(Self.transcriptionRequest(fileExtension: "wav")).text == "Hej Stockholm.")
 
         let azureAccess = try access("azure")
-        let azure = AzureSpeechTranscriptionProvider(configuration: try .init(access: azureAccess))
+        let azure = AzureSpeechTranscriptionProvider(configuration: .init(access: azureAccess))
         #expect(try await azure.transcribe(Self.transcriptionRequest(fileExtension: "wav")).text == "Hej Stockholm.")
         #expect(try azureAccess.azureSpeechRelay().transport === transport)
-        try #require(requests.count == 3)
+        try #require(requests.count == 2)
         if router {
             #expect(requests.allSatisfy { $0.url?.host == "router.test" })
         } else {
             #expect(requests.map(\.url?.absoluteString) == [
                 "https://gateway.test:8787/speech/openai/v1/audio/transcriptions",
-                "https://gateway.test:8787/speech/gemini/v1beta/models/gemini-3.5-flash:generateContent",
                 "https://gateway.test:8787/speech/azure/speechtotext/transcriptions:transcribe?api-version=2025-10-15",
             ])
             for request in requests {
@@ -260,22 +223,6 @@ extension ProviderHTTPTests {
         #expect(SpeechKitURLSessionFactory.batchSession(for: relay).configuration.waitsForConnectivity == false)
         #expect(SpeechKitURLSessionFactory.batchSession(for: relay) === SpeechKitURLSessionFactory.batchSession(for: relay))
         #expect(SpeechKitURLSessionFactory.realtimeSession(for: relay) !== SpeechKitURLSessionFactory.batchSession(for: relay))
-    }
-
-    @Test(arguments: [
-        #"{"candidates":[{"content":{"parts":[{"text":"Hej"}]},"finishReason":"MAX_TOKENS"}]}"#,
-        #"{"candidates":[{"finishReason":"SAFETY"}]}"#,
-        #"{"promptFeedback":{"blockReason":"OTHER"}}"#,
-    ])
-    func geminiRepliesThatStoppedEarlyAreFailures(reply: String) async throws {
-        respond { request, _ in Self.response(for: request, body: Data(reply.utf8)) }
-        let gemini = GeminiTranscriptionProvider(configuration: try .init(access: relayAccess("gemini")))
-        let request = try Self.transcriptionRequest(fileExtension: "wav")
-        let error = try await #require(throws: SpeechKitError.self) { try await gemini.transcribe(request) }
-        guard case .providerFailure = error else {
-            Issue.record("Expected an incomplete reply, got \(error)")
-            return
-        }
     }
 
     @Test func relayMarkedHTTPRejectionsBecomeTypedRelayErrors() async throws {
@@ -325,7 +272,7 @@ extension ProviderHTTPTests {
 
     private static func progressiveFailure(access: SpeechProviderAccess) async throws -> SpeechKitError {
         let provider = AzureSpeechTranscriptionProvider(
-            configuration: try .init(access: access)
+            configuration: .init(access: access)
         )
         let session = try await provider.startProgressiveTranscription(.init())
         return try await #require(throws: SpeechKitError.self) {
@@ -344,6 +291,12 @@ extension ProviderHTTPTests {
             )!,
             Data(#"{"error":"sensitive request text"}"#.utf8)
         )
+    }
+}
+
+private struct TextDecoder: RealtimeEventDecoder {
+    func decode(_ message: Data) -> [RealtimeServerEvent] {
+        [.ready, .transcription(.committedTranscript(String(decoding: message, as: UTF8.self)))]
     }
 }
 

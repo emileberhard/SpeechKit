@@ -1,14 +1,13 @@
 # SpeechKit
 
-Reusable Swift speech library for iOS and macOS. SpeechKit provides separate,
-provider-neutral APIs for transcription and synthesis.
+Reusable Swift speech recognition library for iOS and macOS with
+provider-neutral batch and realtime transcription APIs.
 
 Transcription supports pluggable batch and realtime providers:
 - OpenAI audio transcriptions
 - Azure Speech / MAI-Transcribe-2.5 and 2 (batch and progressive upload)
 - AssemblyAI Universal-3.5 Pro async and v3 realtime streaming
 - ElevenLabs Scribe v2 (batch)
-- Gemini audio transcription (generateContent inline audio)
 - Gemini 3.5 Transcribe (Interactions + Files APIs)
 - Gemini 3.5 Transcribe Live
 - ElevenLabs Scribe v2 Realtime session API
@@ -18,11 +17,7 @@ Transcription supports pluggable batch and realtime providers:
 process interruption or failed transcription leaves a recoverable local recording.
 Uninstalling the app can remove its container; keep independent backups where required.
 
-Speech synthesis currently supports Gemini 3.1 Flash TTS Preview through both
-the Generate Content and Interactions APIs, including incremental network
-delivery, adaptive buffering, managed audio sessions, and PCM playback.
-Speech input and output remain separate capabilities within one package, with
-shared transport code kept below the public APIs. Both router and relay access carry the same optional session transport; omitting its server-trust hook keeps system trust evaluation.
+Both router and relay access carry the same optional session transport; omitting its server-trust hook keeps system trust evaluation.
 
 ## Azure Speech and progressive upload
 
@@ -32,7 +27,7 @@ Azure Speech supports completed WAV/MP3/FLAC files through the existing
 
 ```swift
 let provider = AzureSpeechTranscriptionProvider(
-    configuration: try AzureSpeechProviderConfiguration(
+    configuration: AzureSpeechProviderConfiguration(
         access: .router(router),
         model: .maiTranscribe25,
         modelOptions: .init(transcribeStyle: .clean),
@@ -63,11 +58,9 @@ through `ProgressiveTranscriptionSession`'s public initializer. Only adapters
 verified to accept unknown-length HTTP bodies and their audio container should
 conform to `ProgressiveTranscriptionProvider`; Azure is the first verified one.
 
-`AzureSpeechModel.enhanced(String)` supports other model IDs on the same REST
-API; `.fast` and `.llmSpeech` select the other fast-transcription modes. MAI uses
-one language hint as a strong override; multiple hints leave automatic detection
-enabled and produce a result warning. MAI rejects arbitrary instructions;
-LLM Speech accepts them. Returned `modelID` records the requested model because
+`AzureSpeechModel` offers MAI-Transcribe-2.5 and 2. Both use one language hint as
+a strong override; multiple hints leave automatic detection enabled and produce a
+result warning. Both reject arbitrary instructions. Returned `modelID` records the requested model because
 Azure does not echo an independently verified served-model ID.
 
 MAI-2's live endpoint accepts at most 50 context items. Its adapter sends the
@@ -90,15 +83,13 @@ transcript. Callers that use attribution as an optional check must keep their
 original transcript on failure. The optional `uploadFinished` callback reports
 the elapsed time until URLSession has sent the request body; it does not claim
 that the server has processed it. No callback means upload timing is unknown.
-The removed configuration Boolean is replaced
-by this explicit operation; other Azure models continue using ordinary transcription.
 
 `profanityFilter` sets Azure's `profanityFilterMode`; omitting it keeps
 Azure's default, which masks profanity with asterisks. MAI-Transcribe-2.5 takes
 up to 10,000 dictionary terms and MAI-Transcribe-2 50, each at most 50
 characters; longer and excess terms are left out with a warning.
 
-The default REST API version is `2025-10-15`. MAI-Transcribe-2 remains a preview
+The REST API version is `2025-10-15`. MAI-Transcribe-2 remains a preview
 model. Progressive WAV uses the unknown-length convention verified against this
 API; future models and other endpoints need their own compatibility test.
 See [Microsoft's MAI documentation](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe).
@@ -233,13 +224,10 @@ relay's request-body cap, to `DictationRecording.transcriptionAudio(maximumByteC
 | `OpenAITranscriptionProvider` | 25 MB ([docs](https://developers.openai.com/api/docs/guides/speech-to-text)) | multipart |
 | `ElevenLabsTranscriptionProvider` | 3 GB ([docs](https://elevenlabs.io/docs/capabilities/speech-to-text)) | multipart |
 | `AssemblyAITranscriptionProvider` | 2.2 GB local upload ([docs](https://www.assemblyai.com/docs/faq/are-there-any-limits-on-file-size-or-file-duration-for-files-submitted-to-the-api)) | raw upload |
-| `GeminiTranscriptionProvider` (inline) | 14.25 MB of audio ([docs](https://ai.google.dev/gemini-api/docs/audio)) | base64 JSON |
 | `GeminiTranscribeProvider` (Files API) | 2 GB ([docs](https://ai.google.dev/gemini-api/docs/files)) | raw upload |
 | `AzureSpeechTranscriptionProvider` | 250 MB, under 2 hours ([docs](https://learn.microsoft.com/en-us/rest/api/speechtotext/transcriptions/transcribe)) | multipart |
 
-Gemini's inline request is capped at 20 MB including the prompt, and base64
-grows audio by a third, so the limit keeps 1 MB for the prompt. The limits are
-byte counts only: provider duration limits (Azure's 2 hours, OpenAI's per-model
+The limits are byte counts only: provider duration limits (Azure's 2 hours, OpenAI's per-model
 limits) still apply, and Azure accepts only WAV, MP3 and FLAC, so an AAC export
 does not suit it.
 
@@ -334,10 +322,9 @@ separate local directory per container. The library never chooses a container.
   a plan and its capture belong to, or nil for a plan made while the account was
 unconfirmed; it is not encoded, so a decoded plan has none. `status().failures`
   exposes individual recovery/publication failures without blocking healthy captures.
-  Profile edits require the editor's frozen account session. A profile
-  `saveProfile` has stored in iCloud is the held profile at once, also when
-  fetching it back fails.
-  The containing app updates its local canonical dictionary through `updateDictionarySnapshot`;
+  Profile edits require the editor's frozen account session.
+  A successful iCloud save updates the held profile even if the next fetch fails.
+  An app with newer local dictionary terms passes them to `makePlan(context:capabilities:dictionary:)`;
   this changes no CloudKit vocabulary records.
 - Recent sharing (iOS containing apps): pass
   `recent: .publisher(groupIdentifier:environment:)` in the producer that
@@ -676,94 +663,23 @@ do {
   finished body awaits a response. Idle capture with no queued bytes does not
   count as a stall. Azure saved-recording uploads use the same 8-second upload
   stall limit and a 30-second response deadline after the body is sent.
-  Shared URLSession configuration values are unchanged. The progressive realtime
-  adapter exposes `uploadedBodyByteCount` for content-free stop diagnostics:
-  `nil` before an upload exists, otherwise the transport's actual body-byte
-  count, retained after disconnect. This includes multipart and WAV framing.
+  Shared URLSession configuration values are unchanged.
 - **Cancelling.** `cancel()` tears the session down. Cancelling the task that
   awaits `finish()` throws `CancellationError`, never partial text.
 - **Ownership.** The dictation connects and disconnects its session; do not
   use the session elsewhere.
 
-## Streaming Speech Synthesis
+## Provider Configs
 
-Provider-specific generation options remain strongly typed while the synthesis
-and playback lifecycle stays uniform. Gemini can therefore expose its richer
-voice and natural-language direction controls without adding those concepts to
-providers that only accept text.
-
-```swift
-import SpeechKit
-
-let provider = GeminiSpeechSynthesisProvider(
-    configuration: try GeminiSpeechSynthesisConfiguration(access: .router(router))
-)
-let synthesizer = SpeechSynthesizer(provider: provider)
-let options = try GeminiSpeechSynthesisOptions(
-    voice: .achird,
-    instructions: "Sound friendly, relaxed, and conversational."
-)
-
-try await synthesizer.speak(
-    SpeechSynthesisRequest(
-        text: "Hello! I have the answer ready for you.",
-        options: options
-    )
-)
-```
-
-`SpeechSynthesizer.speak` measures the stream before starting playback. Streams
-that arrive faster than real time begin after a short safety buffer; slower
-streams are buffered to completion so network cadence is never audible. The
-default `.spokenAudio` policy manages a playback audio session and deactivates
-it afterward. Voice assistants can select the built-in speaker and retain their
-duplex session:
-
-```swift
-try await synthesizer.speak(request, playback: .voiceChat)
-```
-
-Use a custom `SpeechPlaybackConfiguration` to request a specific buffer policy,
-or `.externallyManaged` when the app already coordinates the process-wide
-`AVAudioSession`. Optional playback callbacks report when audible playback starts
-and provide a normalized visualization frame with overall level, signed waveform
-peaks, and low-to-high frequency bands. SpeechKit installs no playback tap or
-analysis pipeline unless the visualization callback is supplied. Both callbacks
-run on the player's actor, so keep them short and hop to your own actor for UI
-work, as below:
-
-```swift
-try await synthesizer.speak(
-    request,
-    playback: .voiceChat,
-    onPlaybackStarted: { await voiceUI.setSpeaking(true) },
-    onPlaybackVisualizationChanged: { frame in
-        await voiceUI.update(level: frame.level, bands: frame.frequencyBands)
-    }
-)
-```
-
-Call `stop()` to cancel generation and playback.
-
-Gemini uses the lower-latency Generate Content streaming transport by default.
-The Interactions transport remains available when its interaction semantics are
-needed:
-
-```swift
-let configuration = try GeminiSpeechSynthesisConfiguration(
-    access: .router(router),
-    transport: .interactions
-)
-```
-
-Consumers that need audio without playback can use
-`SpeechSynthesisEngine.synthesize(_:)` and consume its `SpeechAudioStream`
-directly.
-
-For a conventional provider with no generation controls, use
-`DefaultSpeechSynthesisOptions`. New providers define their own type conforming
-to `SpeechSynthesisGenerationOptions`; dictionaries and runtime casts are not
-part of the public API.
+- `OpenAIProviderConfiguration(access:model:)`
+- `AzureSpeechProviderConfiguration(access:model:modelOptions:profanityFilter:)`
+- `AssemblyAIProviderConfiguration(access:pollInterval:)`
+- `AssemblyAIRealtimeSessionConfiguration(access:keyterms:languageHints:)`
+- `ElevenLabsProviderConfiguration(access:)`
+- `GeminiTranscribeProviderConfiguration(access:mode:)`
+- `GeminiRealtimeSessionConfiguration(access:customVocabulary:languageHints:mode:)`
+- `ElevenLabsRealtimeSessionConfiguration(access:keyterms:languageHints:sampleRate:includeTimestamps:commitStrategy:)`
+- `OpenAIRealtimeSessionConfiguration(access:modelID:customVocabulary:languageHints:turnDetection:transcriptionDelay:noiseReduction:)`
 
 ## Provider-Neutral Realtime Sessions
 
@@ -817,99 +733,44 @@ The stream stays open until `disconnect()`, then finishes normally. Only
 provider or transport failures throw. `RealtimeTranscript` joins committed segments and skips
 segments that contain only sound-event tags such as `[music]`.
 
-## Realtime ElevenLabs
-
-Batch transcription still uses `TranscriptionEngine`.
-
-Realtime ElevenLabs is exposed separately because it is a streaming session, not a one-shot batch request:
+### ElevenLabs
 
 ```swift
-import SpeechKit
-
-let configuration = try ElevenLabsRealtimeSessionConfiguration(
+let session = ElevenLabsRealtimeSession(configuration: try .init(
     access: .router(router),
     keyterms: ElevenLabsRealtimeSessionConfiguration.compatibleKeyterms(
         from: ["SpeechKit", "Stockholm"]
     ),
-    languageHints: ["sv", "en"]
-)
-let session = ElevenLabsRealtimeSession(configuration: configuration)
-let events = try await session.connect()
-
-for try await event in events {
-    switch event {
-    case .partialTranscript(let text):
-        print(text)
-    case .finalTranscript(let text):
-        print(text)
-    case .finalTranscriptWithTimestamps(let text, _, let words):
-        print(text, words)
-    case .committedTranscript(let text):
-        print(text)
-    case .committedTranscriptWithTimestamps(let text, _, let words):
-        print(text, words)
-    case .sessionStarted:
-        break
-    }
-}
+    languageHints: ["sv", "en"],
+    includeTimestamps: false
+))
 ```
 
 One language hint pins ElevenLabs' `language_code`. With several ordered hints,
 SpeechKit leaves automatic detection enabled and sends a compact, dynamically
 generated language context as `previous_text` on the first audio chunk only.
-Passing `languageCode` to `connect` remains an explicit per-session override.
 
-## Realtime AssemblyAI
+### AssemblyAI
 
-AssemblyAI realtime uses the current Streaming v3 protocol and defaults to
-Universal-3.5 Pro. Audio chunks are raw PCM binary frames. `requestCommit()` is
+AssemblyAI realtime uses the Streaming v3 protocol with Universal-3.5 Pro.
+Audio chunks are raw PCM binary frames. `requestCommit()` is
 final for the session: it sends `ForceEndpoint`, which ends an active turn, and
 then `Terminate`. Every turn arrives before the provider's `Termination`, which
 is the finalization, so a turn that already ended during a pause before the stop
-is kept. Later audio or a second commit throws
-`AssemblyAIRealtimeSessionError.alreadyCommitted`. Without a commit, normal
+is kept. Later audio or a second commit throws. Without a commit,
 `disconnect()` sends `Terminate` and keeps reading for up to five seconds so the
 server can flush in-flight turns before the socket closes.
 
-```swift
-let configuration = try AssemblyAIRealtimeSessionConfiguration(
-    access: .router(router),
-    keyterms: AssemblyAIRealtimeSessionConfiguration.compatibleKeyterms(
-        from: ["SpeechKit", "Stockholm"]
-    ),
-    languageHints: ["sv", "en"],
-    mode: .maximumAccuracy
-)
-let session = AssemblyAIRealtimeSession(configuration: configuration)
-let events = try await session.connect()
-```
-
-## Realtime OpenAI
-
-OpenAI realtime transcription is also exposed as a streaming session:
+### OpenAI
 
 ```swift
-import SpeechKit
-
-let configuration = try OpenAIRealtimeSessionConfiguration(
+let session = OpenAIRealtimeSession(configuration: try .init(
     access: .router(router),
     modelID: "gpt-realtime-whisper",
+    languageHints: ["en"],
     transcriptionDelay: .high,
     noiseReduction: .nearField
-)
-let session = OpenAIRealtimeSession(configuration: configuration)
-let events = try await session.connect(languageCode: "en")
-
-for try await event in events {
-    switch event {
-    case .partialTranscript(_, let delta):
-        print(delta)
-    case .committedTranscript(_, let transcript):
-        print(transcript)
-    case .sessionUpdated:
-        break
-    }
-}
+))
 ```
 
 `gpt-realtime-whisper` requires turn detection to remain disabled. Its
@@ -939,7 +800,6 @@ Run integration tests:
 ```bash
 RUN_TRANSCRIPTION_INTEGRATION_TESTS=1 swift test --parallel --num-workers 32 --filter TranscriptionIntegrationTests
 RUN_TRANSCRIPTION_INTEGRATION_TESTS=1 swift test --parallel --num-workers 32 --filter RealtimeTranscriptionIntegrationTests
-RUN_SPEECH_SYNTHESIS_INTEGRATION_TESTS=1 swift test --parallel --num-workers 32 --filter SpeechSynthesisIntegrationTests
 RUN_TRANSCRIPTION_INTEGRATION_TESTS=1 swift test --filter DictationRecordingIntegrationTests
 ```
 
@@ -949,9 +809,6 @@ fixture segment paced at 100 ms per chunk, then a commit right after the final
 audio bytes. It also checks a sub-two-second ElevenLabs dictation and a
 minute of audio buffered before the connection for the commit-only routes. It
 runs serially to keep paid requests bounded.
-
-Set `SPEECHKIT_DIAGNOSTICS_DIRECTORY` when running the synthesis integration
-test to save the received PCM, a playable WAV, and a JSON chunk-timing trace.
 
 Set `SPEECHKIT_ROUTER_URL` to your router origin and `SPEECHKIT_ROUTER_KEY` to
 its bearer token. No local credential file or personal endpoint is read.

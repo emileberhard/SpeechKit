@@ -1,7 +1,7 @@
 # SpeechKit
 
-Swift speech input and output for iOS and macOS. `SpeechKit` provides batch
-and realtime transcription, crash-safe recording, speech synthesis and playback.
+Swift speech input for iOS and macOS. `SpeechKit` provides batch and realtime
+transcription and crash-safe recording.
 The optional `DictationLibrary` product adds an account-fenced CloudKit archive.
 The optional `SpeakerRecognition` product adds device-local speaker recognition.
 
@@ -22,8 +22,7 @@ The package has no external package dependencies.
 
 Create a provider with a caller-owned router or relay and pass it to
 `TranscriptionEngine`. Provider keys stay on your server. Batch and realtime
-adapters cover OpenAI, Azure Speech, AssemblyAI, ElevenLabs and Gemini;
-Gemini also provides streaming speech synthesis.
+adapters cover OpenAI, Azure Speech, AssemblyAI, ElevenLabs and Gemini.
 
 ```swift
 import Foundation
@@ -38,7 +37,7 @@ let result = try await TranscriptionEngine(provider: provider).transcribe(reques
 ```
 
 The [API guide](docs/api-guide.md) covers recording, provider options, realtime
-finalization, playback and archive recovery. Your app owns microphone permission,
+finalization and archive recovery. Your app owns microphone permission,
 audio capture, credentials, retention, and user consent before a network request.
 
 `DictationLibraryStore` and `DictationArchive` require an explicit
@@ -66,7 +65,7 @@ source release. Its tag message becomes the release notes. Publication runs in
 a separate Ubuntu job with no package checkout or build. A release superseded
 while waiting does not replace the newest release as GitHub's Latest.
 
-Default tests run offline. Live transcription and synthesis tests are opt-in,
+Default tests run offline. Live transcription tests are opt-in,
 configured through environment variables. No credentials are bundled. Speaker-model tests include synthetic reference audio.
 See [integration setup](docs/api-guide.md#integration-tests) and
 [fixture provenance](SpeechKit/Tests/Transcription/Fixtures/README.md).

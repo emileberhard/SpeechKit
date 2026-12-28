@@ -1,27 +1,16 @@
 import Foundation
 
 public struct AssemblyAIProviderConfiguration: Sendable {
-    public static let defaultSpeechModels = ["universal-3-5-pro", "universal-2"]
-
     public let access: SpeechProviderAccess
     public let pollInterval: Duration
-    public let speechModels: [String]
 
-    public init(
-        access: SpeechProviderAccess,
-        pollInterval: Duration,
-        speechModels: [String] = Self.defaultSpeechModels
-    ) throws {
+    public init(access: SpeechProviderAccess, pollInterval: Duration) throws {
         guard pollInterval > .zero else {
             throw SpeechKitError.invalidConfiguration("pollInterval must be positive")
-        }
-        guard !speechModels.isEmpty, speechModels.allSatisfy({ !$0.isEmpty }) else {
-            throw SpeechKitError.invalidConfiguration("AssemblyAI speech models are required")
         }
 
         self.access = access
         self.pollInterval = pollInterval
-        self.speechModels = speechModels
     }
 }
 
@@ -55,22 +44,18 @@ public final class AssemblyAITranscriptionProvider: TranscriptionProvider {
         )
     }
 
-    private func authorizedRequest(url: URL) throws -> URLRequest {
-        try configuration.access.request(upstream: url)
-    }
-
     private func uploadAudio(_ data: Data) async throws -> String {
-        var urlRequest = try authorizedRequest(url: baseURL.appending(path: "upload"))
+        var urlRequest = try configuration.access.request(upstream: baseURL.appending(path: "upload"))
         urlRequest.httpMethod = "POST"
         urlRequest.httpBody = data
 
-        let responseData = try await configuration.access.send(urlRequest, over: session).data
+        let (responseData, _) = try await configuration.access.send(urlRequest, over: session)
         let decoded = try JSONDecoder().decode(AssemblyAIAPI.UploadResponse.self, from: responseData)
         return decoded.upload_url
     }
 
     private func submitTranscription(uploadURL: String, request: TranscriptionRequest) async throws -> String {
-        var urlRequest = try authorizedRequest(url: baseURL.appending(path: "transcript"))
+        var urlRequest = try configuration.access.request(upstream: baseURL.appending(path: "transcript"))
         urlRequest.httpMethod = "POST"
         urlRequest.addValue("application/json", forHTTPHeaderField: "Content-Type")
 
@@ -82,7 +67,7 @@ public final class AssemblyAITranscriptionProvider: TranscriptionProvider {
         let singleLanguage = request.languageHints.count == 1 ? request.languageHints[0] : nil
         let body = AssemblyAIAPI.TranscriptRequest(
             audio_url: uploadURL,
-            speech_models: configuration.speechModels,
+            speech_models: ["universal-3-5-pro", "universal-2"],
             language_code: singleLanguage,
             language_detection: singleLanguage == nil ? true : nil,
             language_detection_options: singleLanguage == nil && !request.languageHints.isEmpty
@@ -93,17 +78,17 @@ public final class AssemblyAITranscriptionProvider: TranscriptionProvider {
 
         urlRequest.httpBody = try JSONEncoder().encode(body)
 
-        let data = try await configuration.access.send(urlRequest, over: session).data
+        let (data, _) = try await configuration.access.send(urlRequest, over: session)
         let decoded = try JSONDecoder().decode(AssemblyAIAPI.TranscriptResponse.self, from: data)
         return decoded.id
     }
 
     private func pollForCompletion(transcriptID: String) async throws -> String {
-        var urlRequest = try authorizedRequest(url: baseURL.appending(path: "transcript/\(transcriptID)"))
+        var urlRequest = try configuration.access.request(upstream: baseURL.appending(path: "transcript/\(transcriptID)"))
         urlRequest.httpMethod = "GET"
 
         while true {
-            let data = try await configuration.access.send(urlRequest, over: session).data
+            let (data, _) = try await configuration.access.send(urlRequest, over: session)
             let decoded = try JSONDecoder().decode(AssemblyAIAPI.StatusResponse.self, from: data)
 
             switch decoded.status {

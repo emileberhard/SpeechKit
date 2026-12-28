@@ -14,7 +14,6 @@ the behavior.
 | Path | Owns |
 | --- | --- |
 | `SpeechKit/Sources/Transcription` | Provider-neutral contracts, provider adapters, realtime sessions and durable recording |
-| `SpeechKit/Sources/Synthesis` | Typed synthesis providers, streaming and playback |
 | `SpeechKit/Sources/Shared/Networking` | Credential placement, router and relay access, the URLSession factory, response checks and bounded transports |
 | `DictationLibrary/Sources` | Account-fenced capture, CloudKit publication and explicit archive replication |
 | `SpeakerRecognition/Sources` | The speaker model, recognition policy, voice profiles and history replay |
@@ -72,6 +71,7 @@ require the entry to survive before checking that its original is gone.
 
 ## Release
 
+CI runs the offline tests and unsigned iOS builds in parallel.
 Push an annotated MAJOR.MINOR.PATCH tag on `main`, higher than every existing one,
 after CI passes on that commit; its message, a Markdown list, becomes the release
 notes. `release.yml` rejects any other tag and waits up to 35 minutes for that CI.

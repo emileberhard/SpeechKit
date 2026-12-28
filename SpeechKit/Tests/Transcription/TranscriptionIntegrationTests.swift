@@ -74,16 +74,6 @@ struct TranscriptionIntegrationTests {
         try await assertProvider(provider, providerName: "ElevenLabs batch", fixtures: fixtures)
     }
 
-    @Test func geminiTranscriptionFixtures() async throws {
-        try requireIntegrationEnabled()
-
-        let provider = GeminiTranscriptionProvider(
-            configuration: try GeminiProviderConfiguration(access: IntegrationAccess.provider("gemini"))
-        )
-
-        try await assertProvider(provider, providerName: "Gemini", fixtures: fixtures)
-    }
-
     @Test func gemini35TranscribeFixtures() async throws {
         try requireIntegrationEnabled()
 

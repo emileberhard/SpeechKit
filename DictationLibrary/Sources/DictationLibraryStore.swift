@@ -387,7 +387,7 @@ public actor DictationLibraryStore {
 
     private func hold(_ value: DictationProfile, account: String) throws -> DictationProfileSnapshot {
         let snapshot = DictationProfileSnapshot(accountIdentifier: account, refreshedAt: .now, profile: value)
-        try capacity.writeBeyondLimit(snapshot, to: files.partition(account).appending(path: "profile.json"))
+        try capacity.writeBeyondLimit(snapshot, to: files.profileFile(account))
         profile = .ready(snapshot)
         profileObserved(snapshot, fetched: true)
         return snapshot
@@ -416,16 +416,6 @@ public actor DictationLibraryStore {
         _ = try hold(value, account: lease.accountIdentifier)
         _ = try? await refresh()
         try validateAccountSession(lease)
-    }
-
-    public func updateDictionarySnapshot(_ terms: [String], session lease: DictationAccountSession) throws {
-        try validateAccountSession(lease)
-        guard case .ready(let snapshot) = profile else { throw DictationLibraryError.profileUnavailable }
-        var value = snapshot.profile
-        value.dictionary = terms
-        let updated = DictationProfileSnapshot(accountIdentifier: lease.accountIdentifier, refreshedAt: snapshot.refreshedAt, profile: value)
-        try capacity.writeBeyondLimit(updated, to: files.profileFile(lease.accountIdentifier))
-        profile = .ready(updated)
     }
 
     public func restoreCachedProfile(session lease: DictationAccountSession) async throws -> Bool {
