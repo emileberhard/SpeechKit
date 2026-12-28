@@ -109,7 +109,8 @@ build covers both products without maintaining another project. The package has
 no external dependencies or lockfile. `.xcode-version` pins CI to Xcode 27.1;
 local commands use the developer's selected toolchain.
 
-CI owns all compilation and offline tests. Tag admission validates a plain,
+CI owns all compilation and offline tests. The tests and the iOS build share no
+output, so they run as parallel jobs and the run passes only when both do. Tag admission validates a plain,
 annotated, newest SemVer on the default branch, then waits for that commit's
 push CI rather than rebuilding it. Only the downstream Ubuntu source publisher
 gets a write token; it checks out and executes no package code. This replaces a

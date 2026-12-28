@@ -185,7 +185,7 @@ carry the longer contracts. Preserve them when behavior changes.
 ## Release
 
 Pushes to `main` and pull requests run offline macOS tests and an unsigned iOS
-build on the hosted `xcode-27` runner. Linux is deliberately excluded because
+build as parallel jobs on hosted `xcode-27` runners. Linux is deliberately excluded because
 the products import Apple-only audio, locking and CloudKit frameworks.
 
 Push an annotated MAJOR.MINOR.PATCH tag on `main`, higher than every existing
