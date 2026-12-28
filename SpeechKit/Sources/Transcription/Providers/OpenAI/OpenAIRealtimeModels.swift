@@ -305,6 +305,11 @@ enum OpenAIRealtimeAPI {
         }
 
         let error: ErrorBody
+
+        var message: String {
+            let details = [error.message, error.type, error.code].compactMap { $0 }.joined(separator: " ")
+            return details.isEmpty ? "Unknown error" : details
+        }
     }
 
     static func sessionUpdatePayload(
@@ -416,16 +421,14 @@ enum OpenAIRealtimeAPI {
         case "conversation.item.input_audio_transcription.completed":
             let payload = try JSONDecoder().decode(TranscriptionCompletedPayload.self, from: data)
             return .committedTranscript(itemID: payload.itemID, transcript: payload.transcript)
+        case "conversation.item.input_audio_transcription.failed":
+            throw OpenAIRealtimeSessionError.server(message: try JSONDecoder().decode(ErrorPayload.self, from: data).message)
         case "error":
             let payload = try JSONDecoder().decode(ErrorPayload.self, from: data)
-            let details = [payload.error.message, payload.error.type, payload.error.code]
-                .compactMap { $0 }
-                .joined(separator: " ")
-            let message = details.isEmpty ? "Unknown error" : details
             guard payload.error.eventID == commitEventID else {
-                throw OpenAIRealtimeSessionError.server(message: message)
+                throw OpenAIRealtimeSessionError.server(message: payload.message)
             }
-            return .commitRejected(message: message)
+            return .commitRejected(message: payload.message)
         default:
             return nil
         }

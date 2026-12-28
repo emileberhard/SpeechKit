@@ -175,6 +175,16 @@ struct OpenAIRealtimeTests {
         #expect(transcript == "Hej Stockholm.")
     }
 
+    @Test func aFailedTranscriptionEndsWithTheProvidersReason() throws {
+        let failed = #"{"type":"conversation.item.input_audio_transcription.failed","item_id":"item_1","content_index":0,"error":{"type":"transcription_error","code":"audio_unintelligible","message":"could not transcribe"}}"#
+        let error = try #require(throws: OpenAIRealtimeSessionError.self) { try OpenAIRealtimeAPI.decodeEvent(from: Data(failed.utf8)) }
+        guard case .server(let message) = error else {
+            Issue.record("Expected the provider's failure, got \(error)")
+            return
+        }
+        #expect(message.contains("could not transcribe"))
+    }
+
     @Test func ignoresUnrelatedEvents() throws {
         let json = """
         {
