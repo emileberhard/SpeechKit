@@ -400,11 +400,13 @@ unconfirmed; it is not encoded, so a decoded plan has none. `status().failures`
   capture (`current`, `awaitingVerification`, `otherAccount`, `held`) or
   `unknown`. `capture(id:)` and `validateCapture(id:)` accept `current` and
   `awaitingVerification` captures.
-- Unacknowledged originals are never evicted. At the cap `beginCapture` or a
-  seal throws `capacityExceeded` and the audio stays. The profile cache and
-  release markers, result text, upload receipts and account stamps are small and
-  written even at the cap, so a full store loses no text and can still refresh,
-  finish uploads and free space. `publishPending()`
+- Unacknowledged originals are never evicted. At the cap `beginCapture` throws
+  `capacityExceeded`, and a recording that reaches it keeps the audio so far:
+  `finish()` seals that and throws `IncompleteLibraryCapture` with
+  `capacityExceeded` as its cause. Sealing frees more than it writes, and the
+  profile cache, release markers, result text, upload receipts and account
+  stamps are small, so all of them are written even at the cap: a full store loses no
+  text and can still refresh, finish uploads and free space. `publishPending()`
   releases the current account's oldest originals whose records are all
   acknowledged by CloudKit until the store is at most half full, or until only
   unacknowledged, held and other-account audio remains; this is the only

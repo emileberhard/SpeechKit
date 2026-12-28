@@ -648,7 +648,7 @@ public actor DictationLibraryStore {
                 }
                 let recovery = Task {
                     let sealed = try await Self.sealInterrupted(capture, pcm: pcm, original: original, capacity: capacity)
-                    try capacity.write(sealed, to: folder.appending(path: "capture.json"))
+                    try capacity.writeBeyondLimit(sealed, to: folder.appending(path: "capture.json"))
                     try capacity.remove(folder.appending(path: "journal"))
                     journal.update([sealed.id]) { $0.savedAt = .now }
                     requestRecent(sealed.id)

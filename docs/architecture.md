@@ -413,6 +413,12 @@ storage limit, like the profile cache. Refusing them lost the text of the
 recording that reached the limit, and left a full store unable to record what
 iCloud already had, so it never freed space.
 
+Decision, 2026-12-28. Sealing a recording is not refused either. The original is
+about an eighth of the 48 kHz journal it replaces, so sealing briefly adds that
+much and then frees the journal. Refusing it left the recording that
+reached the limit unsealed: it could not upload, so its space was never freed,
+and when it held most of the store no later pass had room to seal it.
+
 ### Delivery record
 
 `deliveries()` on the store and on the archive returns, per dictation, when it

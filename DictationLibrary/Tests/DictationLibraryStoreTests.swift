@@ -320,20 +320,33 @@ import Testing
         #expect(try await store.status().usedBytes == LibraryFiles(root: directory).usedBytes())
     }
 
-    @Test func aFullEncoderReleasesItsReservationAndLeavesTheJournal() throws {
+    @Test(arguments: Array(stride(from: Int64(10_000), through: 97_000, by: 7_919)))
+    func aRecordingThatFillsItsStorageIsStillSealed(limit: Int64) async throws {
         let directory = try TestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let source = directory.appending(path: "audio.pcm")
-        let destination = directory.appending(path: "original.caf")
-        let pcm = Data(repeating: 3, count: 96_000)
-        try pcm.write(to: source)
-        let capacity = LibraryCapacity(limit: 512)
-        #expect(throws: DictationLibraryError.self) {
-            try OpusOriginal.seal(pcm: source, sampleRate: 48_000, destination: destination, capacity: capacity)
+        let plan = DictationPlan(unverifiedProfile: TestSupport.profile, context: .prose, capabilities: try TestSupport.capabilities())
+        let id = UUID()
+        let folder = directory.appending(path: id.uuidString, directoryHint: .isDirectory)
+        let capacity = LibraryCapacity(limit: limit)
+        let capture = DictationCapture(formatVersion: 1, id: id, account: nil, source: "test", startedAt: .now, sampleRate: nil, plan: plan, finishedAt: nil,
+                                       interrupted: false, originalSHA256: nil, originalByteCount: nil, expectedAccount: nil)
+        let writer = try DictationCaptureWriter(capture: capture, folder: folder, capacity: capacity, ownership: nil) { _ in }
+        let audio = TestSupport.buffer(seconds: 0.02)
+        try writer.configure(format: audio.format)
+        for _ in 0..<100 { writer.append(audio) }
+
+        let incomplete = try await #require(throws: IncompleteLibraryCapture.self) { try await writer.finish() }
+
+        guard case DictationLibraryError.capacityExceeded(limit, _)? = incomplete.cause as? DictationLibraryError else {
+            Issue.record("unexpected cause \(incomplete.cause)")
+            return
         }
-        #expect(capacity.usedBytes == 0)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["audio.pcm"])
-        #expect(try Data(contentsOf: source) == pcm)
+        let saved = try LibraryFiles.read(DictationCapture.self, at: folder.appending(path: "capture.json"))
+        #expect(saved.originalSHA256 == incomplete.capture.originalSHA256)
+        #expect(saved.interrupted)
+        #expect(try saved.originalSHA256 == LibraryFiles.hashFile(writer.originalURL))
+        #expect(!FileManager.default.fileExists(atPath: folder.appending(path: "journal").path))
+        #expect(try capacity.usedBytes == LibraryFiles(root: folder).usedBytes())
     }
 
     @Test func capacityNeverEvictsUnpublishedOriginals() async throws {
@@ -358,12 +371,12 @@ import Testing
                 return
             }
             #expect(limit == 600_000)
-            let journal = directory.appending(path: LibraryFiles(root: directory).partition("account-a").lastPathComponent)
-                .appending(path: "\(incomplete.capture.id.uuidString)/journal/\(incomplete.capture.id.uuidString)/audio.pcm")
-            #expect(FileManager.default.fileExists(atPath: journal.path))
+            #expect(incomplete.capture.originalSHA256 != nil)
         }
         let entries = try await store.entries()
-        #expect(entries.contains { $0.id == first.id && $0.originalURL != nil })
+        #expect(entries.count == 2)
+        #expect(entries.contains { $0.id == first.id })
+        #expect(entries.allSatisfy { $0.originalURL != nil })
     }
 
     @Test func aLateResultStillPublishesAfterItsOriginalWasReclaimed() async throws {
