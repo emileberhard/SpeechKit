@@ -27,7 +27,7 @@ Azure Speech supports completed WAV/MP3/FLAC files through the existing
 
 ```swift
 let provider = AzureSpeechTranscriptionProvider(
-    configuration: AzureSpeechProviderConfiguration(
+    configuration: try AzureSpeechProviderConfiguration(
         access: .router(router),
         model: .maiTranscribe25,
         modelOptions: .init(transcribeStyle: .clean),
