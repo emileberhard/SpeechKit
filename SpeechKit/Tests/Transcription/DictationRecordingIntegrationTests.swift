@@ -45,6 +45,15 @@ struct DictationRecordingIntegrationTests {
         try await Self.assertTranscribes(audio, with: provider, name: "OpenAI gpt-4o-mini-transcribe AAC")
     }
 
+    @Test func aacExportTranscribesWithGemini35FlashInline() async throws {
+        let audio = try await Self.recordedAudio(sampleRate: 16_000, format: .aac)
+        let provider = GeminiTranscriptionProvider(configuration: try .init(
+            access: IntegrationAccess.provider("gemini"),
+            model: "gemini-3.5-flash"
+        ))
+        try await Self.assertTranscribes(audio, with: provider, name: "Gemini 3.5 Flash inline AAC")
+    }
+
     @Test func aacExportTranscribesWithGemini35Transcribe() async throws {
         let audio = try await Self.recordedAudio(sampleRate: 16_000, format: .aac)
         let provider = GeminiTranscribeProvider(configuration: try .init(

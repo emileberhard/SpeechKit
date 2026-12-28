@@ -2,26 +2,62 @@ import Foundation
 
 public struct GeminiRealtimeSessionConfiguration: Sendable {
     public let access: SpeechProviderAccess
+    public let modelID: String
     public let customVocabulary: [String]
     public let languageHints: [String]
     public let mode: GeminiTranscriptionMode
+    public let sampleRate = GeminiTranscribeAPI.sampleRate
 
     public init(
         access: SpeechProviderAccess,
+        modelID: String = "gemini-3.5-transcribe-live",
         customVocabulary: [String] = [],
         languageHints: [String] = [],
         mode: GeminiTranscriptionMode = .verbatim
-    ) {
+    ) throws {
+        guard !modelID.isEmpty else {
+            throw SpeechKitError.invalidConfiguration("Gemini realtime transcription model is required")
+        }
+
         self.access = access
+        self.modelID = modelID
         self.customVocabulary = GeminiTranscribeAPI.customVocabulary(from: customVocabulary)
         self.languageHints = languageHints
         self.mode = mode
     }
 }
 
+public enum GeminiRealtimeEvent: Sendable {
+    case setupComplete
+    case partialTranscript(String)
+    case committedTranscript(String)
+}
+
+public enum GeminiRealtimeSessionError: Error, Sendable {
+    case alreadyConnected
+    case notConnected
+    case invalidMessage(String)
+    case server(message: String)
+}
+
+extension GeminiRealtimeSessionError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .alreadyConnected:
+            return "Gemini realtime session is already connected"
+        case .notConnected:
+            return "Gemini realtime session is not connected"
+        case .invalidMessage(let message):
+            return "Invalid Gemini realtime message: \(message)"
+        case .server(let message):
+            return "Gemini realtime error: \(message)"
+        }
+    }
+}
+
 enum GeminiRealtimeAPI {
-    struct Setup: Encodable {
-        struct Configuration: Encodable {
+    struct SetupPayload: Encodable {
+        struct Setup: Encodable {
             struct GenerationConfiguration: Encodable {
                 let responseModalities = ["TEXT"]
             }
@@ -40,21 +76,13 @@ enum GeminiRealtimeAPI {
                 let mode: String
             }
 
-            let model = "models/gemini-3.5-transcribe-live"
+            let model: String
             let generationConfig = GenerationConfiguration()
             let realtimeInputConfig = RealtimeInputConfiguration()
             let inputAudioTranscription: AudioTranscriptionConfiguration
         }
 
-        let setup: Configuration
-
-        init(configuration: GeminiRealtimeSessionConfiguration) {
-            setup = Configuration(inputAudioTranscription: .init(
-                languageCodes: GeminiTranscribeAPI.languageCodes(from: configuration.languageHints),
-                customVocabulary: configuration.customVocabulary,
-                mode: configuration.mode.rawValue.uppercased()
-            ))
-        }
+        let setup: Setup
     }
 
     enum Input: Encodable {
@@ -66,10 +94,8 @@ enum GeminiRealtimeAPI {
     struct InputPayload: Encodable {
         let realtimeInput: Input
     }
-}
 
-struct GeminiRealtimeDecoder: RealtimeEventDecoder {
-    private struct Message: Decodable {
+    struct ResponseEnvelope: Decodable {
         struct SetupComplete: Decodable {}
 
         struct ServerContent: Decodable {
@@ -77,6 +103,7 @@ struct GeminiRealtimeDecoder: RealtimeEventDecoder {
                 let text: String
             }
 
+            let interimInputTranscription: Transcription?
             let inputTranscription: Transcription?
         }
 
@@ -91,17 +118,45 @@ struct GeminiRealtimeDecoder: RealtimeEventDecoder {
         let error: ProviderError?
     }
 
-    func decode(_ message: Data) throws -> [RealtimeServerEvent] {
-        let message = try JSONDecoder().decode(Message.self, from: message)
+    static func setupPayload(
+        configuration: GeminiRealtimeSessionConfiguration,
+        languageCode: String?
+    ) -> SetupPayload {
+        let hints = languageCode.map { [$0] } ?? configuration.languageHints
+        return SetupPayload(
+            setup: .init(
+                model: "models/\(configuration.modelID)",
+                inputAudioTranscription: .init(
+                    languageCodes: GeminiTranscribeAPI.languageCodes(from: hints),
+                    customVocabulary: configuration.customVocabulary,
+                    mode: configuration.mode.liveValue
+                )
+            )
+        )
+    }
 
-        if let error = message.error {
-            let details = [error.status, error.message, error.code.map(String.init)].compactMap { $0 }.joined(separator: ": ")
-            throw RealtimeSessionError.server(message: "Gemini realtime error: \(details.isEmpty ? "Unknown error" : details)")
+    static func decodeEvent(from data: Data) throws -> GeminiRealtimeEvent? {
+        let envelope = try JSONDecoder().decode(ResponseEnvelope.self, from: data)
+
+        if let error = envelope.error {
+            let details = [error.status, error.message, error.code.map(String.init)]
+                .compactMap { $0 }
+                .joined(separator: ": ")
+            throw GeminiRealtimeSessionError.server(message: details.isEmpty ? "Unknown error" : details)
         }
-        if message.setupComplete != nil { return [.ready] }
-        if let transcript = message.serverContent?.inputTranscription?.text {
-            return [.transcription(.committedTranscript(transcript)), .transcription(.finalizationCompleted)]
+
+        if envelope.setupComplete != nil {
+            return .setupComplete
         }
-        return []
+
+        if let transcript = envelope.serverContent?.inputTranscription?.text {
+            return .committedTranscript(transcript)
+        }
+
+        if let transcript = envelope.serverContent?.interimInputTranscription?.text {
+            return .partialTranscript(transcript)
+        }
+
+        return nil
     }
 }

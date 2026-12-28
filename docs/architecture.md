@@ -9,8 +9,7 @@ on an app remembering to free uploaded audio.
 
 Provider adapters encode each API and define the finalization contract.
 One WebSocket connection implementation owns readiness, transport failures and
-shutdown. Its decoder lives only for that socket, so reconnecting discards
-the old transcript and commit state. An OpenAI transcription failure ends
+shutdown. Each connection starts with fresh transcript and commit state. An OpenAI transcription failure ends
 the stream even if a final commit is outstanding.
 `SpeechProviderAccess` and the shared URLSession factory own authorization and
 transport customization. Audio processing takes values; lifecycle owners bound

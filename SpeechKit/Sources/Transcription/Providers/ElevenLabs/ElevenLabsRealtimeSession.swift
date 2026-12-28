@@ -5,19 +5,17 @@ public actor ElevenLabsRealtimeSession: RealtimeTranscriptionSession {
 
     private static let endpoint = URL(string: "wss://api.elevenlabs.io/v1/speech-to-text/realtime")!
     private let configuration: ElevenLabsRealtimeSessionConfiguration
-    private let connection: RealtimeWebSocketConnection
+    private let connection: RealtimeWebSocketConnection<[RealtimeServerEvent]>
     private var hasSentAudio = false
 
     public init(configuration: ElevenLabsRealtimeSessionConfiguration) {
         self.configuration = configuration
-        connection = RealtimeWebSocketConnection(provider: "ElevenLabs realtime", access: configuration.access)
+        connection = RealtimeWebSocketConnection(provider: "ElevenLabs realtime", access: configuration.access,
+                                                 decoder: ElevenLabsRealtimeDecoder(includesTimestamps: configuration.includeTimestamps), pingInterval: .seconds(20))
     }
 
     public func connectTranscription() async throws -> AsyncThrowingStream<RealtimeTranscriptionEvent, Error> {
-        let stream = try await connection.connect(
-            webSocketRequest(),
-            decoder: ElevenLabsRealtimeDecoder(includesTimestamps: configuration.includeTimestamps)
-        )
+        let stream = try await connection.transcription(webSocketRequest())
         hasSentAudio = false
         return stream
     }
@@ -25,7 +23,7 @@ public actor ElevenLabsRealtimeSession: RealtimeTranscriptionSession {
     public func sendAudioChunk(_ audioData: Data) async throws {
         guard !audioData.isEmpty else { return }
 
-        try await connection.send(ElevenLabsRealtimeAPI.InputAudioChunk(
+        try await connection.sendWhenReady(ElevenLabsRealtimeAPI.InputAudioChunk(
             audioBase64: audioData.base64EncodedString(),
             commit: false,
             sampleRate: sampleRate,
@@ -35,7 +33,7 @@ public actor ElevenLabsRealtimeSession: RealtimeTranscriptionSession {
     }
 
     public func requestCommit() async throws {
-        try await connection.send(ElevenLabsRealtimeAPI.InputAudioChunk(
+        try await connection.sendWhenReady(ElevenLabsRealtimeAPI.InputAudioChunk(
             audioBase64: "", commit: true, sampleRate: sampleRate, previousText: nil
         ))
     }

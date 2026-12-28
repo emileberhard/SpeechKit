@@ -8,16 +8,16 @@ public actor AssemblyAIRealtimeSession: RealtimeTranscriptionSession {
     private static let endpoint = URL(string: "wss://streaming.assemblyai.com/v3/ws")!
     private let logger = Logger(subsystem: "SpeechKit", category: "AssemblyAIRealtimeSession")
     private let configuration: AssemblyAIRealtimeSessionConfiguration
-    private let connection: RealtimeWebSocketConnection
+    private let connection: RealtimeWebSocketConnection<[RealtimeServerEvent]>
     private var hasCommitted = false
 
     public init(configuration: AssemblyAIRealtimeSessionConfiguration) {
         self.configuration = configuration
-        connection = RealtimeWebSocketConnection(provider: Self.provider, access: configuration.access, pingInterval: nil)
+        connection = RealtimeWebSocketConnection(provider: Self.provider, access: configuration.access, decoder: AssemblyAIRealtimeDecoder(), pingInterval: nil)
     }
 
     public func connectTranscription() async throws -> AsyncThrowingStream<RealtimeTranscriptionEvent, Error> {
-        let stream = try await connection.connect(webSocketRequest(), decoder: AssemblyAIRealtimeDecoder())
+        let stream = try await connection.transcription(webSocketRequest())
         hasCommitted = false
         return stream
     }
@@ -25,21 +25,22 @@ public actor AssemblyAIRealtimeSession: RealtimeTranscriptionSession {
     public func sendAudioChunk(_ audioData: Data) async throws {
         guard !audioData.isEmpty else { return }
         guard !hasCommitted else { throw RealtimeSessionError.alreadyCommitted(provider: Self.provider) }
-        try await connection.send(audio: audioData)
+        try await connection.waitUntilReady()
+        try await connection.send(.data(audioData))
     }
 
     public func requestCommit() async throws {
         guard !hasCommitted else { throw RealtimeSessionError.alreadyCommitted(provider: Self.provider) }
         hasCommitted = true
-        try await connection.send(AssemblyAIRealtimeCommand.forceEndpoint)
-        try await connection.send(AssemblyAIRealtimeCommand.terminate)
+        try await connection.sendWhenReady(AssemblyAIRealtimeCommand.forceEndpoint)
+        try await connection.sendWhenReady(AssemblyAIRealtimeCommand.terminate)
     }
 
     public func disconnect() async {
         if !hasCommitted, await connection.isReady {
             do {
-                try await connection.send(AssemblyAIRealtimeCommand.terminate)
-                if try await !connection.waitUntilTerminated(timeout: .seconds(5)) {
+                try await connection.sendWhenReady(AssemblyAIRealtimeCommand.terminate)
+                if try await !connection.waitUntilTerminal(timeout: .seconds(5)) {
                     logger.warning("Timed out waiting for AssemblyAI realtime termination")
                 }
             } catch {

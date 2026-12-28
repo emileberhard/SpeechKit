@@ -22,13 +22,15 @@ public final class OpenAITranscriptionProvider: TranscriptionProvider {
     private let session: URLSession
     private let endpoint = URL(string: "https://api.openai.com/v1/audio/transcriptions")!
 
-    public init(configuration: OpenAIProviderConfiguration) {
+    public init(
+        configuration: OpenAIProviderConfiguration,
+        session: URLSession? = nil
+    ) {
         self.configuration = configuration
-        session = SpeechKitURLSessionFactory.batchSession(for: configuration.access)
+        self.session = session ?? SpeechKitURLSessionFactory.batchSession(for: configuration.access)
     }
 
     @concurrent public func transcribe(_ request: TranscriptionRequest) async throws -> TranscriptionResult {
-
         var multipart = MultipartFormDataBuilder()
         multipart.addFile(
             name: "file",
@@ -49,19 +51,24 @@ public final class OpenAITranscriptionProvider: TranscriptionProvider {
             multipart.addField(name: "prompt", value: prompt)
         }
 
-
         var urlRequest = try configuration.access.request(upstream: endpoint)
         urlRequest.httpMethod = "POST"
         urlRequest.addValue(multipart.contentType, forHTTPHeaderField: "Content-Type")
         urlRequest.httpBody = multipart.finish()
 
-        let (data, _) = try await configuration.access.send(urlRequest, over: session)
-        let decoded = try JSONDecoder().decode(Response.self, from: data)
-        return TranscriptionResult(text: decoded.text, providerID: id)
-    }
+        let (data, response) = try await session.data(for: urlRequest)
 
-    private struct Response: Decodable {
-        let text: String
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw SpeechKitError.invalidResponse
+        }
+
+        guard httpResponse.statusCode == 200 else {
+            let body = String(data: data, encoding: .utf8) ?? "Unknown error"
+            throw configuration.access.failure(httpResponse, body: body)
+        }
+
+        let decoded = try JSONDecoder().decode(OpenAIAPI.TranscriptionResponse.self, from: data)
+        return TranscriptionResult(text: decoded.text, providerID: id)
     }
 
     private func transcriptionPrompt(for request: TranscriptionRequest) -> String? {

@@ -25,7 +25,7 @@ extension ProviderHTTPTests {
         }
 
         let access = try viaRelay ? relayAccess("gemini") : routerAccess()
-        let provider = GeminiTranscribeProvider(configuration: .init(access: access, mode: .smart))
+        let provider = GeminiTranscribeProvider(configuration: try .init(access: access, mode: .smart))
         let transcriptionRequest = try Self.transcriptionRequest(
             fileExtension: "wav",
             languageHints: ["sv", "en", "en-GB", "unknown", "SV"],

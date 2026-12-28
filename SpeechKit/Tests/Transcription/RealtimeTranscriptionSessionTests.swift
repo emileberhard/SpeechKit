@@ -4,6 +4,108 @@ import Testing
 
 @Suite(.timeLimit(.minutes(1)))
 struct RealtimeTranscriptionSessionTests {
+    private let finalized: [RealtimeTranscriptionEvent] = [.committedTranscript("hi"), .finalizationCompleted]
+
+    @Test func openAIFinalizesOnlyTheExplicitCommitInItemOrder() throws {
+        var commits = OpenAIRealtimeCommits()
+        let received = try [
+            OpenAIRealtimeEvent.speechStarted(itemID: "a"),
+            .speechStopped(itemID: "a"),
+            .audioCommitted(itemID: "a"),
+            .speechStarted(itemID: "b"),
+            .audioCommitted(itemID: "b"),
+        ].flatMap { try commits.receive($0) }
+        #expect(received.isEmpty)
+
+        #expect(try commits.receive(.committedTranscript(itemID: "b", transcript: "second")).isEmpty)
+        #expect(try commits.receive(.committedTranscript(itemID: "a", transcript: "first")) == [
+            .committedTranscript("first"),
+            .committedTranscript("second"),
+            .finalizationCompleted,
+        ])
+    }
+
+    @Test func openAIWaitsForEveryItemPendingAtTheStop() throws {
+        var commits = OpenAIRealtimeCommits()
+        for event in [OpenAIRealtimeEvent.speechStopped(itemID: "a"), .audioCommitted(itemID: "a"), .audioCommitted(itemID: "b")] {
+            _ = try commits.receive(event)
+        }
+
+        #expect(try commits.receive(.committedTranscript(itemID: "a", transcript: "first")) == [.committedTranscript("first")])
+        #expect(try commits.receive(.committedTranscript(itemID: "b", transcript: "")) == [
+            .committedTranscript(""),
+            .finalizationCompleted,
+        ])
+    }
+
+    @Test func openAIVoiceActivityCommitsNeverFinalize() throws {
+        var commits = OpenAIRealtimeCommits()
+        _ = try commits.receive(.speechStopped(itemID: "a"))
+        _ = try commits.receive(.audioCommitted(itemID: "a"))
+
+        #expect(try commits.receive(.committedTranscript(itemID: "a", transcript: "vad")) == [.committedTranscript("vad")])
+    }
+
+    @Test func openAIEmptyCommitAfterVoiceActivityFinalizesOnceEarlierItemsComplete() throws {
+        var commits = OpenAIRealtimeCommits()
+        for event in [OpenAIRealtimeEvent.speechStarted(itemID: "a"), .speechStopped(itemID: "a"), .audioCommitted(itemID: "a")] {
+            _ = try commits.receive(event)
+        }
+
+        #expect(try commits.receive(.commitRejected(message: "empty")).isEmpty)
+        #expect(try commits.receive(.committedTranscript(itemID: "a", transcript: "all of it")) == [
+            .committedTranscript("all of it"),
+            .finalizationCompleted,
+        ])
+    }
+
+    @Test func openAIRejectedCommitDuringSpeechFails() throws {
+        var commits = OpenAIRealtimeCommits()
+        _ = try commits.receive(.speechStarted(itemID: "a"))
+
+        let error = try #require(throws: OpenAIRealtimeSessionError.self) { try commits.receive(.commitRejected(message: "rejected")) }
+        guard case .server("rejected") = error else {
+            Issue.record("Expected the commit rejection, got \(error)")
+            return
+        }
+    }
+
+    @Test func openAIWithoutTurnDetectionFinalizesEachCommit() throws {
+        var commits = OpenAIRealtimeCommits()
+        #expect(try commits.receive(.audioCommitted(itemID: "a")).isEmpty)
+        #expect(try commits.receive(.committedTranscript(itemID: "a", transcript: "hi")) == finalized)
+    }
+
+    @Test func relaysMappedEventsThenTheProviderFailure() async throws {
+        let (source, continuation) = AsyncThrowingStream<GeminiRealtimeEvent, Error>.makeStream()
+        continuation.yield(.setupComplete)
+        continuation.yield(.partialTranscript("h"))
+        continuation.yield(.committedTranscript("hi"))
+        continuation.finish(throwing: GeminiRealtimeSessionError.notConnected)
+
+        var received: [RealtimeTranscriptionEvent] = []
+        do {
+            for try await event in source.realtimeTranscriptionEvents(GeminiRealtimeSession.transcriptionEvents(from:)) {
+                received.append(event)
+            }
+            Issue.record("Expected the provider failure")
+        } catch GeminiRealtimeSessionError.notConnected {}
+        #expect(received == finalized)
+    }
+
+    @Test func abandoningTheEventsReleasesTheProviderStream() async throws {
+        let (source, continuation) = AsyncThrowingStream<GeminiRealtimeEvent, Error>.makeStream()
+        let (terminated, terminationSignal) = AsyncStream<Void>.makeStream()
+        continuation.onTermination = { _ in terminationSignal.finish() }
+        continuation.yield(.committedTranscript("hi"))
+
+        for try await _ in source.realtimeTranscriptionEvents(GeminiRealtimeSession.transcriptionEvents(from:)) {
+            break
+        }
+
+        for await _ in terminated {}
+    }
+
     @Test func progressiveEmptyRecordingFailsTheEventStream() async throws {
         let session = ProgressiveRealtimeTranscriptionSession(provider: UnansweredProgressiveProvider(), request: .init())
         let events = try await session.connectTranscription()

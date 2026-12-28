@@ -3,6 +3,8 @@ import Foundation
 public enum GeminiTranscriptionMode: String, Sendable {
     case verbatim
     case smart
+
+    var liveValue: String { rawValue.uppercased() }
 }
 
 enum GeminiTranscribeAPI {

@@ -8,7 +8,7 @@ enum RealtimeServerEvent: Sendable, Equatable {
 }
 
 protocol RealtimeEventDecoder: Sendable {
-    mutating func decode(_ message: Data) throws -> [RealtimeServerEvent]
+    func decode(_ message: Data) throws -> [RealtimeServerEvent]
 }
 
 enum RealtimeSessionError: LocalizedError, Equatable {
@@ -27,13 +27,29 @@ enum RealtimeSessionError: LocalizedError, Equatable {
     }
 }
 
-actor RealtimeWebSocketConnection {
+
+actor RealtimeWebSocketConnection<Event: Sendable> {
+    typealias EventDecoder = @Sendable (Data) throws -> Event?
+    typealias EventPredicate = @Sendable (Event) -> Bool
+    typealias InvalidMessageErrorBuilder = @Sendable (String) -> any Error & Sendable
+
+    private let providerName: String
+    private let logger: Logger
+    private let session: URLSession
+    private let relay: SpeechRelay?
+    private let decodeEvent: EventDecoder
+    private let isReadyEvent: EventPredicate
+    private let isTerminalEvent: EventPredicate?
+    private let alreadyConnectedError: any Error & Sendable
+    private let notConnectedError: any Error & Sendable
+    private let invalidMessageError: InvalidMessageErrorBuilder
+    private let pingInterval: Duration?
+
     private struct Socket {
         let task: URLSessionWebSocketTask
-        let events: AsyncThrowingStream<RealtimeTranscriptionEvent, Error>.Continuation
+        let events: AsyncThrowingStream<Event, Error>.Continuation
         let receiver: Task<Void, Never>
         let pinger: Task<Void, Never>?
-        var decoder: any RealtimeEventDecoder
         var waiters: [CheckedContinuation<Void, Error>] = []
         var isReady = false
 
@@ -44,31 +60,42 @@ actor RealtimeWebSocketConnection {
         }
     }
 
-    private let provider: String
-    private let logger = Logger(subsystem: "SpeechKit", category: "RealtimeSession")
-    private let session: URLSession
-    private let relay: SpeechRelay?
-    private let pingInterval: Duration?
     private var socket: Socket?
     private var hasTerminated = false
 
     var isReady: Bool { socket?.isReady == true }
 
-    init(provider: String, access: SpeechProviderAccess, pingInterval: Duration? = .seconds(20)) {
-        self.provider = provider
+    init(
+        providerName: String,
+        logger: Logger,
+        session: URLSession,
+        relay: SpeechRelay?,
+        decodeEvent: @escaping EventDecoder,
+        isReadyEvent: @escaping EventPredicate,
+        isTerminalEvent: EventPredicate? = nil,
+        alreadyConnectedError: any Error & Sendable,
+        notConnectedError: any Error & Sendable,
+        invalidMessageError: @escaping InvalidMessageErrorBuilder,
+        pingInterval: Duration? = .seconds(20)
+    ) {
+        self.providerName = providerName
+        self.logger = logger
+        self.session = session
+        self.relay = relay
+        self.decodeEvent = decodeEvent
+        self.isReadyEvent = isReadyEvent
+        self.isTerminalEvent = isTerminalEvent
+        self.alreadyConnectedError = alreadyConnectedError
+        self.notConnectedError = notConnectedError
+        self.invalidMessageError = invalidMessageError
         self.pingInterval = pingInterval
-        session = SpeechKitURLSessionFactory.realtimeSession(for: access)
-        relay = access.relay
     }
 
-    func connect(
-        _ request: URLRequest,
-        decoder: some RealtimeEventDecoder
-    ) throws -> AsyncThrowingStream<RealtimeTranscriptionEvent, Error> {
-        guard socket == nil else { throw RealtimeSessionError.alreadyConnected(provider: provider) }
+    func connect(request: URLRequest, initialMessage: String? = nil) async throws -> AsyncThrowingStream<Event, Error> {
+        guard socket == nil else { throw alreadyConnectedError }
 
         let task = session.webSocketTask(with: request)
-        let (stream, events) = AsyncThrowingStream<RealtimeTranscriptionEvent, Error>.makeStream()
+        let (stream, events) = AsyncThrowingStream<Event, Error>.makeStream()
         events.onTermination = { [weak self] reason in
             guard case .cancelled = reason else { return }
             Task { await self?.close(task, code: .normalClosure) }
@@ -81,73 +108,62 @@ actor RealtimeWebSocketConnection {
             receiver: Task { await receiveEvents(from: task) },
             pinger: pingInterval.map { interval in
                 Task { await ping(task, every: interval) }
-            },
-            decoder: decoder
+            }
         )
         task.resume()
-        logger.info("Connecting \(self.provider, privacy: .public) session to \(Self.logDescription(for: request.url), privacy: .public)")
-        return stream
-    }
-
-    func connect(
-        _ request: URLRequest,
-        decoder: some RealtimeEventDecoder,
-        setup: some Encodable & Sendable
-    ) async throws -> AsyncThrowingStream<RealtimeTranscriptionEvent, Error> {
-        let stream = try connect(request, decoder: decoder)
-        guard let task = socket?.task else { throw RealtimeSessionError.notConnected(provider: provider) }
-        do {
-            try await transmit(Self.message(setup), over: task)
-        } catch {
-            close(task, code: .goingAway)
-            throw error
-        }
-        return stream
-    }
-
-    func send(_ payload: some Encodable & Sendable) async throws {
-        try await sendWhenReady(Self.message(payload))
-    }
-
-    func send(audio: Data) async throws {
-        try await sendWhenReady(.data(audio))
-    }
-
-    func waitUntilTerminated(timeout: Duration) async throws -> Bool {
-        let deadline = ContinuousClock.now + timeout
-        while !hasTerminated && ContinuousClock.now < deadline {
-            guard socket != nil else { throw RealtimeSessionError.notConnected(provider: provider) }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        return hasTerminated
-    }
-
-    func disconnect() {
-        guard let task = socket?.task else { return }
-        close(task, code: .normalClosure)
-    }
-
-    private static func message(_ payload: some Encodable) throws -> URLSessionWebSocketTask.Message {
-        .string(String(decoding: try JSONEncoder().encode(payload), as: UTF8.self))
-    }
-
-    private func sendWhenReady(_ message: URLSessionWebSocketTask.Message) async throws {
-        if !isReady {
-            guard socket != nil else { throw RealtimeSessionError.notConnected(provider: provider) }
-            try await withCheckedThrowingContinuation { (waiter: CheckedContinuation<Void, Error>) in
-                socket?.waiters.append(waiter)
+        logger.info("Connecting \(self.providerName, privacy: .public) session to \(Self.logDescription(for: request.url), privacy: .public)")
+        if let initialMessage {
+            do {
+                try await send(initialMessage)
+            } catch {
+                close(task, code: .goingAway)
+                throw error
             }
         }
-        guard let task = socket?.task else { throw RealtimeSessionError.notConnected(provider: provider) }
-        try await transmit(message, over: task)
+        return stream
     }
 
-    private func transmit(_ message: URLSessionWebSocketTask.Message, over task: URLSessionWebSocketTask) async throws {
+    func waitUntilReady() async throws {
+        if isReady { return }
+        guard socket != nil else { throw notConnectedError }
+        try await withCheckedThrowingContinuation { (waiter: CheckedContinuation<Void, Error>) in
+            socket?.waiters.append(waiter)
+        }
+    }
+
+    nonisolated func encodeMessage(_ payload: some Encodable) throws -> String {
+        let data = try JSONEncoder().encode(payload)
+        guard let message = String(data: data, encoding: .utf8) else {
+            throw invalidMessageError("Encoded payload was not valid UTF-8")
+        }
+        return message
+    }
+
+    func send(_ message: String) async throws {
+        try await send(.string(message))
+    }
+
+    func send(_ message: URLSessionWebSocketTask.Message) async throws {
+        guard let task = socket?.task else { throw notConnectedError }
         do {
             try await task.send(message)
         } catch {
             throw transportError(error, task: task)
         }
+    }
+
+    func waitUntilTerminal(timeout: Duration) async throws -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while !hasTerminated && ContinuousClock.now < deadline {
+            guard socket != nil else { throw notConnectedError }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return hasTerminated
+    }
+
+    func disconnect(code: URLSessionWebSocketTask.CloseCode = .normalClosure) {
+        guard let task = socket?.task else { return }
+        close(task, code: code)
     }
 
     private func close(
@@ -161,9 +177,9 @@ actor RealtimeWebSocketConnection {
         current.events.finish(throwing: error)
         task.cancel(with: code, reason: nil)
         for waiter in current.waiters {
-            waiter.resume(throwing: error ?? RealtimeSessionError.notConnected(provider: provider))
+            waiter.resume(throwing: error ?? notConnectedError)
         }
-        logger.info("Disconnected \(self.provider, privacy: .public) session with code \(code.rawValue, privacy: .public)")
+        logger.info("Disconnected \(self.providerName, privacy: .public) session with code \(code.rawValue, privacy: .public)")
     }
 
     private func receiveEvents(from task: URLSessionWebSocketTask) async {
@@ -176,21 +192,18 @@ actor RealtimeWebSocketConnection {
                     throw transportError(error, task: task)
                 }
 
-                guard socket?.task === task else { return }
-                for event in try socket?.decoder.decode(Self.data(from: message)) ?? [] {
-                    switch event {
-                    case .ready: socket?.markReady()
-                    case .terminated: hasTerminated = true
-                    case .transcription(let transcription): socket?.events.yield(transcription)
-                    }
-                }
+                guard let current = socket, current.task === task else { return }
+                guard let event = try decodeEvent(messageData(from: message)) else { continue }
+                if isReadyEvent(event) { socket?.markReady() }
+                if isTerminalEvent?(event) == true { hasTerminated = true }
+                current.events.yield(event)
             }
         } catch {
             guard socket?.task === task else { return }
             if error is CancellationError || hasTerminated {
                 close(task, code: .normalClosure)
             } else {
-                logger.error("\(self.provider, privacy: .public) receive loop failed: \(String(describing: error), privacy: .public)")
+                logger.error("\(self.providerName, privacy: .public) receive loop failed: \(String(describing: error), privacy: .public)")
                 close(task, code: .goingAway, error: error)
             }
         }
@@ -209,20 +222,23 @@ actor RealtimeWebSocketConnection {
             return
         } catch {
             guard socket?.task === task else { return }
-            logger.error("\(self.provider, privacy: .public) websocket ping failed: \(String(describing: error), privacy: .public)")
+            logger.error("\(self.providerName, privacy: .public) websocket ping failed: \(String(describing: error), privacy: .public)")
             close(task, code: .goingAway, error: transportError(error, task: task))
         }
     }
 
-    private static func data(from message: URLSessionWebSocketTask.Message) throws -> Data {
+    private func messageData(from message: URLSessionWebSocketTask.Message) throws -> Data {
         switch message {
-        case .data(let data): data
-        case .string(let string): Data(string.utf8)
-        @unknown default: throw SpeechKitError.invalidResponse
+        case .data(let data):
+            return data
+        case .string(let string):
+            return Data(string.utf8)
+        @unknown default:
+            throw invalidMessageError("Unsupported websocket message type")
         }
     }
 
-    private func transportError(_ error: Error, task: URLSessionWebSocketTask) -> Error {
+    private nonisolated func transportError(_ error: Error, task: URLSessionWebSocketTask) -> Error {
         if error is CancellationError {
             return error
         }
@@ -238,12 +254,46 @@ actor RealtimeWebSocketConnection {
         return error
     }
 
-    private static func logDescription(for url: URL?) -> String {
-        guard let url, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+    private nonisolated static func logDescription(for url: URL?) -> String {
+        guard let url,
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             return "unknown"
         }
+
         components.query = nil
         components.fragment = nil
         return components.string ?? "unknown"
+    }
+}
+
+extension RealtimeWebSocketConnection where Event == [RealtimeServerEvent] {
+    init(provider: String, access: SpeechProviderAccess, decoder: some RealtimeEventDecoder, pingInterval: Duration?) {
+        self.init(
+            providerName: provider,
+            logger: Logger(subsystem: "SpeechKit", category: "RealtimeSession"),
+            session: SpeechKitURLSessionFactory.realtimeSession(for: access),
+            relay: access.relay,
+            decodeEvent: { try decoder.decode($0) },
+            isReadyEvent: { $0.contains(.ready) },
+            isTerminalEvent: { $0.contains(.terminated) },
+            alreadyConnectedError: RealtimeSessionError.alreadyConnected(provider: provider),
+            notConnectedError: RealtimeSessionError.notConnected(provider: provider),
+            invalidMessageError: { _ in SpeechKitError.invalidResponse },
+            pingInterval: pingInterval
+        )
+    }
+
+    func transcription(_ request: URLRequest) async throws -> AsyncThrowingStream<RealtimeTranscriptionEvent, Error> {
+        try await connect(request: request).realtimeTranscriptionEvents { events in
+            events.compactMap { event in
+                guard case .transcription(let value) = event else { return nil }
+                return value
+            }
+        }
+    }
+
+    func sendWhenReady(_ payload: some Encodable & Sendable) async throws {
+        try await waitUntilReady()
+        try await send(encodeMessage(payload))
     }
 }
