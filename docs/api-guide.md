@@ -1,7 +1,7 @@
 # SpeechKit
 
-Reusable Swift speech library for iOS and macOS. SpeechKit provides separate,
-provider-neutral APIs for transcription and synthesis.
+Reusable Swift speech recognition library for iOS and macOS with
+provider-neutral batch and realtime transcription APIs.
 
 Transcription supports pluggable batch and realtime providers:
 - OpenAI audio transcriptions
@@ -18,11 +18,7 @@ Transcription supports pluggable batch and realtime providers:
 process interruption or failed transcription leaves a recoverable local recording.
 Uninstalling the app can remove its container; keep independent backups where required.
 
-Speech synthesis currently supports Gemini 3.1 Flash TTS Preview through both
-the Generate Content and Interactions APIs, including incremental network
-delivery, adaptive buffering, managed audio sessions, and PCM playback.
-Speech input and output remain separate capabilities within one package, with
-shared transport code kept below the public APIs. Both router and relay access carry the same optional session transport; omitting its server-trust hook keeps system trust evaluation.
+Both router and relay access carry the same optional session transport; omitting its server-trust hook keeps system trust evaluation.
 
 ## Azure Speech and progressive upload
 
@@ -688,86 +684,6 @@ do {
 - **Ownership.** The dictation connects and disconnects its session; do not
   use the session elsewhere.
 
-## Streaming Speech Synthesis
-
-Provider-specific generation options remain strongly typed while the synthesis
-and playback lifecycle stays uniform. Gemini can therefore expose its richer
-voice and natural-language direction controls without adding those concepts to
-providers that only accept text.
-
-```swift
-import SpeechKit
-
-let provider = GeminiSpeechSynthesisProvider(
-    configuration: try GeminiSpeechSynthesisConfiguration(access: .router(router))
-)
-let synthesizer = SpeechSynthesizer(provider: provider)
-let options = try GeminiSpeechSynthesisOptions(
-    voice: .achird,
-    instructions: "Sound friendly, relaxed, and conversational."
-)
-
-try await synthesizer.speak(
-    SpeechSynthesisRequest(
-        text: "Hello! I have the answer ready for you.",
-        options: options
-    )
-)
-```
-
-`SpeechSynthesizer.speak` measures the stream before starting playback. Streams
-that arrive faster than real time begin after a short safety buffer; slower
-streams are buffered to completion so network cadence is never audible. The
-default `.spokenAudio` policy manages a playback audio session and deactivates
-it afterward. Voice assistants can select the built-in speaker and retain their
-duplex session:
-
-```swift
-try await synthesizer.speak(request, playback: .voiceChat)
-```
-
-Use a custom `SpeechPlaybackConfiguration` to request a specific buffer policy,
-or `.externallyManaged` when the app already coordinates the process-wide
-`AVAudioSession`. Optional playback callbacks report when audible playback starts
-and provide a normalized visualization frame with overall level, signed waveform
-peaks, and low-to-high frequency bands. SpeechKit installs no playback tap or
-analysis pipeline unless the visualization callback is supplied. Both callbacks
-run on the player's actor, so keep them short and hop to your own actor for UI
-work, as below:
-
-```swift
-try await synthesizer.speak(
-    request,
-    playback: .voiceChat,
-    onPlaybackStarted: { await voiceUI.setSpeaking(true) },
-    onPlaybackVisualizationChanged: { frame in
-        await voiceUI.update(level: frame.level, bands: frame.frequencyBands)
-    }
-)
-```
-
-Call `stop()` to cancel generation and playback.
-
-Gemini uses the lower-latency Generate Content streaming transport by default.
-The Interactions transport remains available when its interaction semantics are
-needed:
-
-```swift
-let configuration = try GeminiSpeechSynthesisConfiguration(
-    access: .router(router),
-    transport: .interactions
-)
-```
-
-Consumers that need audio without playback can use
-`SpeechSynthesisEngine.synthesize(_:)` and consume its `SpeechAudioStream`
-directly.
-
-For a conventional provider with no generation controls, use
-`DefaultSpeechSynthesisOptions`. New providers define their own type conforming
-to `SpeechSynthesisGenerationOptions`; dictionaries and runtime casts are not
-part of the public API.
-
 ## Provider Configs
 
 - `OpenAIProviderConfiguration(access:model:)`
@@ -780,8 +696,6 @@ part of the public API.
 - `GeminiRealtimeSessionConfiguration(access:modelID:customVocabulary:languageHints:mode:)`
 - `ElevenLabsRealtimeSessionConfiguration(access:..., keyterms:languageHints:)`
 - `OpenAIRealtimeSessionConfiguration(access:modelID:customVocabulary:languageHints:)`
-- `GeminiSpeechSynthesisConfiguration(access:retryCount:transport:)`
-- `GeminiSpeechSynthesisOptions(model:voice:instructions:)`
 
 ## Provider-Neutral Realtime Sessions
 
@@ -961,7 +875,6 @@ Run integration tests:
 ```bash
 RUN_TRANSCRIPTION_INTEGRATION_TESTS=1 swift test --parallel --num-workers 32 --filter TranscriptionIntegrationTests
 RUN_TRANSCRIPTION_INTEGRATION_TESTS=1 swift test --parallel --num-workers 32 --filter RealtimeTranscriptionIntegrationTests
-RUN_SPEECH_SYNTHESIS_INTEGRATION_TESTS=1 swift test --parallel --num-workers 32 --filter SpeechSynthesisIntegrationTests
 RUN_TRANSCRIPTION_INTEGRATION_TESTS=1 swift test --filter DictationRecordingIntegrationTests
 ```
 
@@ -971,9 +884,6 @@ fixture segment paced at 100 ms per chunk, then a commit right after the final
 audio bytes. It also checks a sub-two-second ElevenLabs dictation and a
 minute of audio buffered before the connection for the commit-only routes. It
 runs serially to keep paid requests bounded.
-
-Set `SPEECHKIT_DIAGNOSTICS_DIRECTORY` when running the synthesis integration
-test to save the received PCM, a playable WAV, and a JSON chunk-timing trace.
 
 Set `SPEECHKIT_ROUTER_URL` to your router origin and `SPEECHKIT_ROUTER_KEY` to
 its bearer token. No local credential file or personal endpoint is read.

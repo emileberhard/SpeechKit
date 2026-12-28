@@ -9,7 +9,6 @@ A public SwiftPM library with three products: `SpeechKit`, optional
 | --- | --- |
 | `Package.swift` | Products, minimum platforms, test resources; no Xcode project or Tuist |
 | `SpeechKit/Sources/Transcription` | Provider-neutral contracts, provider adapters, realtime sessions and durable recording |
-| `SpeechKit/Sources/Synthesis` | Typed synthesis providers, streaming and playback |
 | `SpeechKit/Sources/Shared/Networking` | Router/relay access, URLSession factory and bounded transports |
 | `DictationLibrary/Sources` | Account-fenced capture, CloudKit publication and explicit archive replication |
 | `SpeakerRecognition/Sources` | Device-local speaker model, watcher, label filtering, profile store and history replay |
@@ -31,8 +30,8 @@ credentials, personal configuration, raw provider output or recordings.
 
 ## Invariants
 
-- Transcription and synthesis are sibling capabilities. Provider adapters own
-  wire formats, limits and finalization; core APIs remain provider-neutral.
+- Provider adapters own wire formats, limits and finalization; core APIs remain
+  provider-neutral.
 - `SpeakerRecognition` owns recognition policy and its compiled model. Apps own
   settings, account isolation, profile directory, diagnostics and history decoding.
   Word timing in core `SpeakerPhrase` is typed from the audio start; adapters
@@ -147,8 +146,7 @@ credentials, personal configuration, raw provider output or recordings.
 - Every target builds with `NonisolatedNonsendingByDefault`, so a nonisolated
   async function runs on the caller's actor. Mark `@concurrent` any nonisolated
   async function whose CPU or file work grows with an audio, image or archive
-  payload; actor methods stay on their actor. Callback types run on whichever
-  actor invokes them, such as the player's playback callbacks.
+  payload; actor methods stay on their actor.
 - Speaker recognition separates profile contrast (whether labels are useful)
   from profile-independent voice coherence (whether a recording may teach).
   Keep the newest 24 eligible samples, including coherent mismatches. Derive
