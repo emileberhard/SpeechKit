@@ -251,6 +251,30 @@ import Testing
         #expect(entry.originalURL == nil)
     }
 
+    @Test func missingOriginalsAreRetainedConcurrently() async throws {
+        let fixture = try await Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let producer = try await TestSupport.verifiedStore(fixture.directory.appending(path: "producer"), cloud: fixture.cloud)
+        let second = try await TestSupport.capture(store: producer, plan: producer.makePlan(context: .chat, capabilities: TestSupport.capabilities()), seconds: 0.2)
+        try await producer.publishPending()
+        try await fixture.archive.refresh()
+
+        await fixture.cloud.holdChunkFetches(untilConcurrent: 2)
+        let watchdog = Task {
+            try await Task.sleep(for: .seconds(10))
+            await fixture.cloud.releaseChunkFetches()
+            Issue.record("Originals were fetched one at a time")
+        }
+        let report = try await fixture.archive.retainAllOriginals()
+        watchdog.cancel()
+
+        #expect(report.fetchedCount == 2)
+        #expect(report.failures.isEmpty && !report.capacityExceeded)
+        for id in [fixture.capture.id, second.id] {
+            #expect(try await fixture.archive.entry(for: id)?.originalURL != nil)
+        }
+    }
+
     @Test func overlappingOriginalRequestsShareOneVerifiedDownload() async throws {
         let fixture = try await Fixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }

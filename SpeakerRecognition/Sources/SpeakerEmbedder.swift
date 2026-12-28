@@ -55,20 +55,20 @@ nonisolated enum KaldiFilterbank {
             let start = index * hopLength
             var raw = Array(scaled[start..<start + windowLength])
             raw = vDSP.add(-vDSP.mean(raw), raw)
-            var emphasized = raw
-            for sample in stride(from: windowLength - 1, through: 1, by: -1) {
-                emphasized[sample] = raw[sample] - preemphasis * raw[sample - 1]
-            }
-            emphasized[0] = raw[0] - preemphasis * raw[0]
+            let previous: [Float] = [raw[0]] + raw.dropLast()
+            let emphasized = vDSP.add(multiplication: (previous, -preemphasis), raw)
             frame.replaceSubrange(0..<windowLength, with: vDSP.multiply(emphasized, window))
             transform.transform(inputReal: frame, inputImaginary: zeros, outputReal: &real, outputImaginary: &imaginary)
-            for bin in 0..<spectrumLength {
-                spectra[index * spectrumLength + bin] = real[bin] * real[bin] + imaginary[bin] * imaginary[bin]
+            spectra.withUnsafeMutableBufferPointer {
+                vDSP_vmma(real, 1, real, 1, imaginary, 1, imaginary, 1, $0.baseAddress! + index * spectrumLength, 1, vDSP_Length(spectrumLength))
             }
         }
         var energies = [Float](repeating: 0, count: frames * binCount)
         vDSP_mmul(spectra, 1, banks, 1, &energies, 1, vDSP_Length(frames), vDSP_Length(binCount), vDSP_Length(spectrumLength))
-        return energies.map { log(max($0, floor)) }
+        var lowest = floor
+        var floored = [Float](repeating: 0, count: energies.count)
+        vDSP_vthr(energies, 1, &lowest, &floored, 1, vDSP_Length(energies.count))
+        return vForce.log(floored)
     }
 
     private static func makeBanks() -> [Float] {
