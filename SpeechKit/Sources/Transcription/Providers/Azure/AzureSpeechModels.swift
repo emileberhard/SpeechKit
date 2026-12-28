@@ -43,15 +43,21 @@ public enum AzureSpeechProfanityFilter: String, Encodable, Sendable {
 public struct AzureSpeechProviderConfiguration: Sendable {
     public let access: SpeechProviderAccess
     public let model: AzureSpeechModel
+    public let apiVersion: String
     public let modelOptions: AzureSpeechModelOptions?
     public let profanityFilter: AzureSpeechProfanityFilter?
 
     public init(
         access: SpeechProviderAccess,
         model: AzureSpeechModel = .maiTranscribe2,
+        apiVersion: String = "2025-10-15",
         modelOptions: AzureSpeechModelOptions? = nil,
         profanityFilter: AzureSpeechProfanityFilter? = nil
-    ) {
+    ) throws {
+        guard !apiVersion.isEmpty else {
+            throw SpeechKitError.invalidConfiguration("Azure Speech API version is empty")
+        }
+        self.apiVersion = apiVersion
         self.access = access
         self.model = model
         self.modelOptions = modelOptions
@@ -61,7 +67,6 @@ public struct AzureSpeechProviderConfiguration: Sendable {
 
 enum AzureSpeechAPI {
     static let transcribePath = "/speechtotext/transcriptions:transcribe"
-    static let version = "2025-10-15"
     static let sampleRate = 16_000
     static let maximumAudioBytes = 250_000_000 - 1
 

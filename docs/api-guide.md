@@ -672,7 +672,7 @@ do {
 ## Provider Configs
 
 - `OpenAIProviderConfiguration(access:model:)`
-- `AzureSpeechProviderConfiguration(access:model:modelOptions:profanityFilter:)`
+- `AzureSpeechProviderConfiguration(access:model:apiVersion:modelOptions:profanityFilter:)`
 - `AssemblyAIProviderConfiguration(access:pollInterval:)`
 - `AssemblyAIRealtimeSessionConfiguration(access:keyterms:languageHints:)`
 - `ElevenLabsProviderConfiguration(access:)`

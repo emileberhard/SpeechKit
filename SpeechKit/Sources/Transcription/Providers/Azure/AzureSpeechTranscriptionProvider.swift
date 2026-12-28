@@ -96,7 +96,7 @@ public struct AzureSpeechTranscriptionProvider: ProgressiveTranscriptionProvider
 
     private func makeRequest(contentType: String) throws -> URLRequest {
         var query = URLComponents()
-        query.queryItems = [.init(name: "api-version", value: AzureSpeechAPI.version)]
+        query.queryItems = [.init(name: "api-version", value: configuration.apiVersion)]
         var request = try configuration.access.azureSpeechRelay().request(
             percentEncodedPath: AzureSpeechAPI.transcribePath,
             percentEncodedQuery: query.percentEncodedQuery,
