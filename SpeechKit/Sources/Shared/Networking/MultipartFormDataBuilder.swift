@@ -1,12 +1,12 @@
 import Foundation
 
 struct MultipartFormDataBuilder {
-    private let boundary: String
-    private var body = Data()
+    private let boundary = UUID().uuidString
+    private var parts = Data()
 
-    init(boundary: String) {
-        self.boundary = boundary
-    }
+    var contentType: String { "multipart/form-data; boundary=\(boundary)" }
+
+    private var closingDelimiter: Data { Data("--\(boundary)--\r\n".utf8) }
 
     mutating func addField(name: String, value: String) {
         append("--\(boundary)\r\n")
@@ -16,7 +16,7 @@ struct MultipartFormDataBuilder {
 
     mutating func addFile(name: String, fileName: String, mimeType: String, data: Data) {
         appendFileHeader(name: name, fileName: fileName, mimeType: mimeType)
-        body.append(data)
+        parts.append(data)
         append("\r\n")
     }
 
@@ -24,7 +24,7 @@ struct MultipartFormDataBuilder {
     func streamingFile(name: String, fileName: String, mimeType: String) -> (prefix: Data, suffix: Data) {
         var builder = self
         builder.appendFileHeader(name: name, fileName: fileName, mimeType: mimeType)
-        return (builder.build(), Data("\r\n--\(boundary)--\r\n".utf8))
+        return (builder.parts, Data("\r\n".utf8) + closingDelimiter)
     }
 
     private mutating func appendFileHeader(name: String, fileName: String, mimeType: String) {
@@ -39,18 +39,12 @@ struct MultipartFormDataBuilder {
         }
     }
 
-    mutating func finalize() {
-        append("--\(boundary)--\r\n")
-    }
-
-    func build() -> Data {
-        body
+    mutating func finish() -> Data {
+        parts.append(closingDelimiter)
+        return parts
     }
 
     private mutating func append(_ string: String) {
-        guard let data = string.data(using: .utf8) else {
-            return
-        }
-        body.append(data)
+        parts.append(contentsOf: string.utf8)
     }
 }

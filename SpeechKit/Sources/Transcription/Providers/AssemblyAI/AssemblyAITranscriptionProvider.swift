@@ -64,17 +64,7 @@ public final class AssemblyAITranscriptionProvider: TranscriptionProvider {
         urlRequest.httpMethod = "POST"
         urlRequest.httpBody = data
 
-        let (responseData, response) = try await session.data(for: urlRequest)
-
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw SpeechKitError.invalidResponse
-        }
-
-        guard httpResponse.statusCode == 200 else {
-            let body = String(data: responseData, encoding: .utf8) ?? "Unknown error"
-            throw configuration.access.failure(httpResponse, body: body)
-        }
-
+        let responseData = try await configuration.access.send(urlRequest, over: session).data
         let decoded = try JSONDecoder().decode(AssemblyAIAPI.UploadResponse.self, from: responseData)
         return decoded.upload_url
     }
@@ -103,17 +93,7 @@ public final class AssemblyAITranscriptionProvider: TranscriptionProvider {
 
         urlRequest.httpBody = try JSONEncoder().encode(body)
 
-        let (data, response) = try await session.data(for: urlRequest)
-
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw SpeechKitError.invalidResponse
-        }
-
-        guard (200...299).contains(httpResponse.statusCode) else {
-            let responseBody = String(data: data, encoding: .utf8) ?? "Unknown error"
-            throw configuration.access.failure(httpResponse, body: responseBody)
-        }
-
+        let data = try await configuration.access.send(urlRequest, over: session).data
         let decoded = try JSONDecoder().decode(AssemblyAIAPI.TranscriptResponse.self, from: data)
         return decoded.id
     }
@@ -123,17 +103,7 @@ public final class AssemblyAITranscriptionProvider: TranscriptionProvider {
         urlRequest.httpMethod = "GET"
 
         while true {
-            let (data, response) = try await session.data(for: urlRequest)
-
-            guard let httpResponse = response as? HTTPURLResponse else {
-                throw SpeechKitError.invalidResponse
-            }
-
-            guard httpResponse.statusCode == 200 else {
-                let responseBody = String(data: data, encoding: .utf8) ?? "Unknown error"
-                throw configuration.access.failure(httpResponse, body: responseBody)
-            }
-
+            let data = try await configuration.access.send(urlRequest, over: session).data
             let decoded = try JSONDecoder().decode(AssemblyAIAPI.StatusResponse.self, from: data)
 
             switch decoded.status {

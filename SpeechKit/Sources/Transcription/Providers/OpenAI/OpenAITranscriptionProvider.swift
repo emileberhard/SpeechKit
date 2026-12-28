@@ -31,9 +31,7 @@ public final class OpenAITranscriptionProvider: TranscriptionProvider {
     }
 
     @concurrent public func transcribe(_ request: TranscriptionRequest) async throws -> TranscriptionResult {
-        let boundary = UUID().uuidString
-
-        var multipart = MultipartFormDataBuilder(boundary: boundary)
+        var multipart = MultipartFormDataBuilder()
         multipart.addFile(
             name: "file",
             fileName: request.audio.fileName,
@@ -53,24 +51,12 @@ public final class OpenAITranscriptionProvider: TranscriptionProvider {
             multipart.addField(name: "prompt", value: prompt)
         }
 
-        multipart.finalize()
-
         var urlRequest = try configuration.access.request(upstream: endpoint)
         urlRequest.httpMethod = "POST"
-        urlRequest.addValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        urlRequest.httpBody = multipart.build()
+        urlRequest.addValue(multipart.contentType, forHTTPHeaderField: "Content-Type")
+        urlRequest.httpBody = multipart.finish()
 
-        let (data, response) = try await session.data(for: urlRequest)
-
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw SpeechKitError.invalidResponse
-        }
-
-        guard httpResponse.statusCode == 200 else {
-            let body = String(data: data, encoding: .utf8) ?? "Unknown error"
-            throw configuration.access.failure(httpResponse, body: body)
-        }
-
+        let data = try await configuration.access.send(urlRequest, over: session).data
         let decoded = try JSONDecoder().decode(OpenAIAPI.TranscriptionResponse.self, from: data)
         return TranscriptionResult(text: decoded.text, providerID: id)
     }

@@ -30,9 +30,7 @@ public final class ElevenLabsTranscriptionProvider: TranscriptionProvider {
     }
 
     private func transcribeBatch(_ request: TranscriptionRequest) async throws -> String {
-        let boundary = UUID().uuidString
-
-        var multipart = MultipartFormDataBuilder(boundary: boundary)
+        var multipart = MultipartFormDataBuilder()
         multipart.addFile(
             name: "file",
             fileName: request.audio.fileName,
@@ -48,24 +46,12 @@ public final class ElevenLabsTranscriptionProvider: TranscriptionProvider {
         let keyterms = Self.compatibleKeyterms(from: request.customVocabulary)
         multipart.addArrayField(name: "keyterms", values: keyterms)
 
-        multipart.finalize()
-
         var urlRequest = try configuration.access.request(upstream: batchEndpoint)
         urlRequest.httpMethod = "POST"
-        urlRequest.addValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        urlRequest.httpBody = multipart.build()
+        urlRequest.addValue(multipart.contentType, forHTTPHeaderField: "Content-Type")
+        urlRequest.httpBody = multipart.finish()
 
-        let (data, response) = try await session.data(for: urlRequest)
-
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw SpeechKitError.invalidResponse
-        }
-
-        guard httpResponse.statusCode == 200 else {
-            let body = String(data: data, encoding: .utf8) ?? "Unknown error"
-            throw configuration.access.failure(httpResponse, body: body)
-        }
-
+        let data = try await configuration.access.send(urlRequest, over: session).data
         let decoded = try JSONDecoder().decode(ElevenLabsAPI.BatchResponse.self, from: data)
 
         switch decoded {

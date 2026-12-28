@@ -14,28 +14,26 @@ public struct AzureSpeechTranscriptionProvider: ProgressiveTranscriptionProvider
     }
 
     @concurrent public func transcribe(_ request: TranscriptionRequest) async throws -> TranscriptionResult {
-        let prepared = try prepare(ProgressiveTranscriptionRequest(
+        let (definition, warnings) = try AzureSpeechAPI.definition(configuration: configuration, request: .init(
             languageHints: request.languageHints,
             customVocabulary: request.customVocabulary,
             instructions: request.instructions
         ))
-        let (data, response) = try await upload(request.audio, prepared: prepared, uploadFinished: nil)
-        return try decode(data, response: response, warnings: prepared.warnings)
+        let (data, response) = try await upload(request.audio, multipart: Self.multipart(definition), uploadFinished: nil)
+        return try decode(data, response: response, warnings: warnings)
     }
 
     @concurrent public func transcribeSpeakers(_ request: TranscriptionRequest,
         uploadFinished: (@Sendable (Duration) -> Void)? = nil) async throws -> [SpeakerPhrase] {
-        let definition = try AzureSpeechAPI.speakerDefinition(configuration: configuration, request: .init(
+        let (definition, _) = try AzureSpeechAPI.speakerDefinition(configuration: configuration, request: .init(
             languageHints: request.languageHints, customVocabulary: request.customVocabulary, instructions: request.instructions
         ))
-        let prepared = try prepare(definition)
-        let (data, response) = try await upload(request.audio, prepared: prepared,
-            uploadFinished: uploadFinished)
+        let (data, response) = try await upload(request.audio, multipart: Self.multipart(definition), uploadFinished: uploadFinished)
         guard (200..<300).contains(response.statusCode) else { throw failure(for: response) }
         return try JSONDecoder().decode(AzureSpeechAPI.SpeakerResponse.self, from: data).validatedPhrases()
     }
 
-    private func upload(_ audio: TranscriptionAudio, prepared: (multipart: MultipartFormDataBuilder, boundary: String, warnings: [String]),
+    private func upload(_ audio: TranscriptionAudio, multipart form: MultipartFormDataBuilder,
                         uploadFinished: (@Sendable (Duration) -> Void)?)
         async throws -> (Data, HTTPURLResponse) {
         let fileExtension = audio.fileExtension.lowercased()
@@ -43,15 +41,14 @@ public struct AzureSpeechTranscriptionProvider: ProgressiveTranscriptionProvider
               audio.data.count <= AzureSpeechAPI.maximumAudioBytes else {
             throw SpeechKitError.invalidRequest("Azure Speech audio must be WAV, MP3, or FLAC smaller than 250 MB")
         }
-        var multipart = prepared.multipart
+        var multipart = form
         multipart.addFile(
             name: "audio", fileName: "recording.\(fileExtension)",
             mimeType: fileExtension == "mp3" ? "audio/mpeg" : "audio/\(fileExtension)",
             data: audio.data
         )
-        multipart.finalize()
-        var urlRequest = try makeRequest(boundary: prepared.boundary)
-        let body = multipart.build()
+        var urlRequest = try makeRequest(contentType: multipart.contentType)
+        let body = multipart.finish()
         urlRequest.httpBody = body
         let observer = AzureSpeechUploadObserver(bodyBytes: body.count, transport: configuration.access.transport,
                                                  completed: uploadFinished)
@@ -70,14 +67,15 @@ public struct AzureSpeechTranscriptionProvider: ProgressiveTranscriptionProvider
     public func startProgressiveTranscription(
         _ request: ProgressiveTranscriptionRequest
     ) async throws -> ProgressiveTranscriptionSession {
-        let prepared = try prepare(request)
-        var framing = prepared.multipart.streamingFile(name: "audio", fileName: "recording.wav", mimeType: "audio/wav")
+        let (definition, warnings) = try AzureSpeechAPI.definition(configuration: configuration, request: request)
+        let multipart = try Self.multipart(definition)
+        var framing = multipart.streamingFile(name: "audio", fileName: "recording.wav", mimeType: "audio/wav")
         framing.prefix.append(try PCM16WAVFile.streamingHeader(sampleRate: AzureSpeechAPI.sampleRate))
-        let urlRequest = try makeRequest(boundary: prepared.boundary)
+        let urlRequest = try makeRequest(contentType: multipart.contentType)
         try Task.checkCancellation()
         return try ProgressiveTranscriptionSession(
             sampleRate: AzureSpeechAPI.sampleRate,
-            maximumAudioBytes: AzureSpeechAPI.maximumAudioBytes - 44,
+            maximumAudioBytes: AzureSpeechAPI.maximumAudioBytes - PCM16WAVFile.headerByteCount,
             request: urlRequest,
             bodyPrefix: framing.prefix,
             bodySuffix: framing.suffix,
@@ -85,29 +83,18 @@ public struct AzureSpeechTranscriptionProvider: ProgressiveTranscriptionProvider
             transport: configuration.access.transport,
             failure: { failure(for: $0) },
             decode: { data, response in
-                try decode(data, response: response, warnings: prepared.warnings)
+                try decode(data, response: response, warnings: warnings)
             }
         )
     }
 
-    private func prepare(_ request: ProgressiveTranscriptionRequest) throws -> (
-        multipart: MultipartFormDataBuilder, boundary: String, warnings: [String]
-    ) {
-        let (definition, warnings) = try AzureSpeechAPI.definition(configuration: configuration, request: request)
-        return try prepare((definition, warnings))
+    private static func multipart(_ definition: AzureSpeechAPI.Definition) throws -> MultipartFormDataBuilder {
+        var multipart = MultipartFormDataBuilder()
+        multipart.addField(name: "definition", value: String(decoding: try JSONEncoder().encode(definition), as: UTF8.self))
+        return multipart
     }
 
-    private func prepare(_ definition: (AzureSpeechAPI.Definition, warnings: [String])) throws -> (
-        multipart: MultipartFormDataBuilder, boundary: String, warnings: [String]
-    ) {
-        let data = try JSONEncoder().encode(definition.0)
-        let boundary = UUID().uuidString
-        var multipart = MultipartFormDataBuilder(boundary: boundary)
-        multipart.addField(name: "definition", value: String(decoding: data, as: UTF8.self))
-        return (multipart, boundary, definition.warnings)
-    }
-
-    private func makeRequest(boundary: String) throws -> URLRequest {
+    private func makeRequest(contentType: String) throws -> URLRequest {
         var query = URLComponents()
         query.queryItems = [.init(name: "api-version", value: configuration.apiVersion)]
         var request = try configuration.access.azureSpeechRelay().request(
@@ -116,16 +103,13 @@ public struct AzureSpeechTranscriptionProvider: ProgressiveTranscriptionProvider
             webSocket: false
         )
         request.httpMethod = "POST"
-        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.setValue(contentType, forHTTPHeaderField: "Content-Type")
         return request
     }
 
     private func failure(for response: HTTPURLResponse) -> SpeechKitError {
         // Service messages can contain request text; keep diagnostics content-free.
-        configuration.access.relay?.rejection(in: response) ?? .httpFailure(
-            statusCode: response.statusCode,
-            body: HTTPURLResponse.localizedString(forStatusCode: response.statusCode)
-        )
+        configuration.access.failure(response, body: HTTPURLResponse.localizedString(forStatusCode: response.statusCode))
     }
 
     private func decode(_ data: Data, response: HTTPURLResponse, warnings: [String]) throws -> TranscriptionResult {

@@ -139,15 +139,7 @@ extension GeminiTranscribeProvider {
         try configuration.access.request(upstream: url)
     }
 
-    private func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await session.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw SpeechKitError.invalidResponse
-        }
-        guard (200...299).contains(httpResponse.statusCode) else {
-            let body = String(data: data.prefix(64 * 1_024), encoding: .utf8) ?? "Unknown error"
-            throw configuration.access.failure(httpResponse, body: body)
-        }
-        return (data, httpResponse)
+    private func perform(_ request: URLRequest) async throws -> (data: Data, response: HTTPURLResponse) {
+        try await configuration.access.send(request, over: session)
     }
 }

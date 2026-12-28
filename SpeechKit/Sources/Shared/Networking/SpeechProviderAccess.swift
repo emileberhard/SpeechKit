@@ -159,8 +159,19 @@ extension SpeechProviderAccess {
         return relay
     }
 
-    package func failure(_ response: HTTPURLResponse, body: String) -> SpeechKitError {
+    static let errorBodyByteLimit = 64 * 1_024
+
+    func failure(_ response: HTTPURLResponse, body: String) -> SpeechKitError {
         relay?.rejection(in: response) ?? .httpFailure(statusCode: response.statusCode, body: body)
+    }
+
+    package func send(_ request: URLRequest, over session: URLSession) async throws -> (data: Data, response: HTTPURLResponse) {
+        let (data, response) = try await session.data(for: request)
+        guard let response = response as? HTTPURLResponse else { throw SpeechKitError.invalidResponse }
+        guard (200..<300).contains(response.statusCode) else {
+            throw failure(response, body: String(decoding: data.prefix(Self.errorBodyByteLimit), as: UTF8.self))
+        }
+        return (data, response)
     }
 
     package func request(upstream: URL) throws -> URLRequest {

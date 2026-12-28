@@ -51,17 +51,7 @@ public final class GeminiTranscriptionProvider: TranscriptionProvider {
         urlRequest.addValue("application/json", forHTTPHeaderField: "Content-Type")
         urlRequest.httpBody = try JSONEncoder().encode(requestBody)
 
-        let (data, response) = try await session.data(for: urlRequest)
-
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw SpeechKitError.invalidResponse
-        }
-
-        guard (200...299).contains(httpResponse.statusCode) else {
-            let body = String(data: data, encoding: .utf8) ?? "Unknown error"
-            throw configuration.access.failure(httpResponse, body: body)
-        }
-
+        let data = try await configuration.access.send(urlRequest, over: session).data
         let decoded = try JSONDecoder().decode(GeminiAPI.GenerateContentResponse.self, from: data)
 
         guard let candidate = decoded.candidates?.first else {

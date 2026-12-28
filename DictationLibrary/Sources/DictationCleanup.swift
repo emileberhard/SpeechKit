@@ -46,11 +46,7 @@ public enum DictationCleanup {
                 "responseJsonSchema": ["type": "object", "properties": ["kind": ["type": "string", "enum": ["cleanup", "answer"]], "text": ["type": "string"]], "required": ["kind", "text"], "additionalProperties": false]
             ]
         ])
-        let (data, response) = try await SpeechKitURLSessionFactory.batchSession(for: access).data(for: request)
-        guard let response = response as? HTTPURLResponse else { throw SpeechKitError.invalidResponse }
-        guard (200..<300).contains(response.statusCode) else {
-            throw access.failure(response, body: String(data: data, encoding: .utf8) ?? "")
-        }
+        let data = try await access.send(request, over: SpeechKitURLSessionFactory.batchSession(for: access)).data
         let responseValue = try JSONDecoder().decode(Response.self, from: data)
         let output = responseValue.candidates.first?.content.parts.filter { $0.thought != true }.compactMap(\.text).joined() ?? ""
         guard let bytes = output.data(using: .utf8) else { throw SpeechKitError.invalidResponse }

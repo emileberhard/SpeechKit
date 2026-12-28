@@ -454,9 +454,9 @@ extension GeminiSpeechSynthesisProvider {
     private func responseBody(from bytes: URLSession.AsyncBytes) async throws -> String {
         var data = Data()
         data.reserveCapacity(1_024)
-        for try await byte in bytes.prefix(64 * 1_024) {
+        for try await byte in bytes.prefix(SpeechProviderAccess.errorBodyByteLimit) {
             data.append(byte)
         }
-        return String(data: data, encoding: .utf8) ?? "Unknown error"
+        return String(decoding: data, as: UTF8.self)
     }
 }
