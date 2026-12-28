@@ -108,6 +108,11 @@ credentials, personal configuration, raw provider output or recordings.
   Empty finished captures with results remain available to late writers in the
   same store; recovery removes them after reopening. No-audio captures without
   results are removed by recovery on the store actor.
+- The store's account is one state: unknown, signed out, unconfirmed, or
+  confirmed with or without a fetched profile. Derive the session and every
+  confirmation check from it; never add a flag beside it. The storage limit
+  refuses only new recordings, more recorded audio and downloaded originals:
+  text, receipts, catch-up and sealing are always written.
 - One store holds the exclusive producer lock before reading its directory.
   Claim interrupted captures on the actor before sealing off actor.
   The store owns an in-memory capture index: loaded
