@@ -419,6 +419,11 @@ much and then frees the journal. Refusing it left the recording that
 reached the limit unsealed: it could not upload, so its space was never freed,
 and when it held most of the store no later pass had room to seal it.
 
+The archive follows the same rule. Its limit covers downloaded originals; the
+catch-up, its token and new result versions are always written. A replica filled
+with originals used to refuse the text of Transcribe Again and stop receiving
+dictations from other devices.
+
 ### Delivery record
 
 `deliveries()` on the store and on the archive returns, per dictation, when it

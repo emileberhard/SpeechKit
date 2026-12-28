@@ -449,7 +449,10 @@ unconfirmed; it is not encoded, so a decoded plan has none. `status().failures`
   `retainAllOriginals()` replicates everything within `capacityBytes` and reports
   a shortfall; `addResult(_:session:)` (`async`) durably appends new versions to their frozen
   account partition, including late results after an account switch.
-  `publishPendingResults(session:)` separately uploads that outbox.
+  `publishPendingResults(session:)` separately uploads that outbox; a result
+  iCloud refuses stays pending and is thrown after the others are sent.
+  `capacityBytes` limits downloaded originals only: at the limit the catch-up
+  and new versions are still written.
   `reseedPublication(session:)` restores retained metadata, versions and audio
   after an explicit same-account recovery decision. `export(to:)` writes the sealed
   snapshot below. Cloud deletions are never applied; a deleted zone throws

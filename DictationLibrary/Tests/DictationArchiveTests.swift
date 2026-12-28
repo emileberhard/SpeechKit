@@ -179,12 +179,49 @@ import Testing
         try await reopened.publishPendingResults(session: session)
         #expect(await fixture.cloud.resultRecordNames().contains(DictationLibrarySchema.resultName(olderBuildResult.id)))
 
-        let limit = try LibraryFiles(root: root).usedBytes() + 128
-        let bounded = try TestSupport.archive(root, cloud: fixture.cloud, capacity: limit)
-        await #expect(throws: DictationLibraryError.capacityExceeded(limit: limit, used: limit - 128)) {
-            try await bounded.addResult(TestSupport.result(for: fixture.capture, text: String(repeating: "x", count: 1_024)), session: session)
+    }
+
+    @Test func aFullReplicaKeepsNewTextAndStillCatchesUp() async throws {
+        let fixture = try await Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let session = try await producerSession(fixture)
+        try await fixture.archive.refresh()
+        let root = fixture.directory.appending(path: "archive")
+        let full = try TestSupport.archive(root, cloud: fixture.cloud, capacity: LibraryFiles(root: root).usedBytes())
+        let retranscription = TestSupport.result(for: fixture.capture, text: "again", kind: .cleanup)
+        try await full.addResult(retranscription, session: session)
+        let producer = try await TestSupport.verifiedStore(fixture.directory.appending(path: "other"), cloud: fixture.cloud)
+        let newer = try await TestSupport.capture(store: producer, plan: producer.makePlan(context: .chat, capabilities: TestSupport.capabilities()), seconds: 0.2)
+        try await producer.publishPending()
+
+        #expect(try await full.refresh().newCaptureCount == 1)
+
+        let entries = try await full.entries()
+        #expect(Set(entries.map(\.id)) == [fixture.capture.id, newer.id])
+        #expect(entries.first { $0.id == fixture.capture.id }?.results.map(\.id).contains(retranscription.id) == true)
+        #expect(try await full.retainAllOriginals().capacityExceeded)
+    }
+
+    @Test func oneRefusedResultDoesNotHoldUpTheOthers() async throws {
+        let fixture = try await Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let session = try await producerSession(fixture)
+        try await fixture.archive.refresh()
+        let results = (0..<8).map { TestSupport.result(for: fixture.capture, text: "version \($0)", kind: .cleanup) }
+        for result in results { try await fixture.archive.addResult(result, session: session) }
+        let names = results.map { DictationLibrarySchema.resultName($0.id) }
+        for name in names.prefix(4) { await fixture.cloud.failCreate(named: name, with: CKError(.invalidArguments)) }
+
+        await #expect(throws: DictationLibraryError.cloudFailure(domain: CKErrorDomain, code: CKError.Code.invalidArguments.rawValue)) {
+            try await fixture.archive.publishPendingResults(session: session)
         }
-        #expect(try LibraryFiles(root: root).usedBytes() <= limit)
+        let sent = await fixture.cloud.resultRecordNames()
+        #expect(Set(names.suffix(4)).isSubset(of: sent))
+
+        for name in names.prefix(4) { await fixture.cloud.failCreate(named: name, with: nil) }
+        try await fixture.archive.publishPendingResults(session: session)
+        let all = await fixture.cloud.resultRecordNames()
+        #expect(Set(names).isSubset(of: all))
     }
 
     @Test func tamperedAudioIsRejectedAndLeavesNoFile() async throws {

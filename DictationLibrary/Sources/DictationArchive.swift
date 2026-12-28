@@ -325,34 +325,44 @@ public actor DictationArchive {
         guard try await verifiedAccount() == account else { throw DictationLibraryError.accountChanged }
         try beginMutation(partition)
         defer { endMutation(partition) }
+        var firstFailure: (any Error)?
         for captureID in pendingCaptures {
-            let folder = captureFolder(captureID, in: partition)
-            for pending in try LibraryFiles.resultFiles(inDirectory: folder.appending(path: "outbox")) {
-                let payload = try Data(contentsOf: pending)
-                let result = try LibraryFiles.decode(DictationResultVersion.self, from: payload)
-                guard pending.deletingPathExtension().lastPathComponent == result.id.uuidString, result.captureID == captureID else {
-                    throw DictationLibraryError.invalidRecord(pending.lastPathComponent)
-                }
-                guard try await cloud.accountIdentifier() == account else { throw DictationLibraryError.accountChanged }
-                do { try await cloud.create([DictationLibrarySchema.record(type: DictationLibrarySchema.resultRecordType, name: DictationLibrarySchema.resultName(result.id), payload: payload, hash: LibraryFiles.hash(payload))]) }
-                catch let error as DictationLibraryError { throw error }
-                catch { throw DictationLibraryError.cloudFailure(domain: (error as NSError).domain, code: (error as NSError).code) }
-                guard try await cloud.accountIdentifier() == account else { throw DictationLibraryError.accountChanged }
-                let confirmed = folder.appending(path: "results/\(result.id.uuidString).json")
-                try RecordingFileSystem.createProtectedDirectory(confirmed.deletingLastPathComponent())
-                if FileManager.default.fileExists(atPath: confirmed.path) {
-                    guard try Data(contentsOf: confirmed) == payload else { throw DictationLibraryError.contentConflict(result.id.uuidString) }
-                    try remove(pending)
-                } else if FileManager.default.fileExists(atPath: pending.path) {
-                    try FileManager.default.moveItem(at: pending, to: confirmed)
-                } else {
-                    try write(payload, to: confirmed)
-                }
-                catalogs[partition.lastPathComponent]?.touch(captureID) {
-                    $0.outbox.remove(result.id)
-                    $0.results.insert(result.id)
+            let outbox = captureFolder(captureID, in: partition).appending(path: "outbox")
+            for pending in try LibraryFiles.resultFiles(inDirectory: outbox) where FileManager.default.fileExists(atPath: pending.path) {
+                do { try await publishPendingResult(pending, captureID: captureID, partition: partition, account: account) }
+                catch {
+                    guard !(error is CancellationError), !DictationLibraryError(error).stopsPublication else { throw error }
+                    firstFailure = firstFailure ?? error
                 }
             }
+        }
+        if let firstFailure { throw firstFailure }
+    }
+
+    private func publishPendingResult(_ pending: URL, captureID: UUID, partition: URL, account: String) async throws {
+        let payload = try Data(contentsOf: pending)
+        let result = try LibraryFiles.decode(DictationResultVersion.self, from: payload)
+        guard pending.deletingPathExtension().lastPathComponent == result.id.uuidString, result.captureID == captureID else {
+            throw DictationLibraryError.invalidRecord(pending.lastPathComponent)
+        }
+        guard try await cloud.accountIdentifier() == account else { throw DictationLibraryError.accountChanged }
+        do { try await cloud.create([DictationLibrarySchema.record(type: DictationLibrarySchema.resultRecordType, name: DictationLibrarySchema.resultName(result.id), payload: payload, hash: LibraryFiles.hash(payload))]) }
+        catch let error where error is DictationLibraryError || error is CancellationError { throw error }
+        catch { throw DictationLibraryError.cloudFailure(domain: (error as NSError).domain, code: (error as NSError).code) }
+        guard try await cloud.accountIdentifier() == account else { throw DictationLibraryError.accountChanged }
+        let confirmed = captureFolder(captureID, in: partition).appending(path: "results/\(result.id.uuidString).json")
+        try RecordingFileSystem.createProtectedDirectory(confirmed.deletingLastPathComponent())
+        if FileManager.default.fileExists(atPath: confirmed.path) {
+            guard try Data(contentsOf: confirmed) == payload else { throw DictationLibraryError.contentConflict(result.id.uuidString) }
+            try remove(pending)
+        } else if FileManager.default.fileExists(atPath: pending.path) {
+            try FileManager.default.moveItem(at: pending, to: confirmed)
+        } else {
+            try write(payload, to: confirmed)
+        }
+        catalogs[partition.lastPathComponent]?.touch(captureID) {
+            $0.outbox.remove(result.id)
+            $0.results.insert(result.id)
         }
     }
 
@@ -892,11 +902,11 @@ public actor DictationArchive {
     }
 
     private func write<T: Encodable>(_ value: T, to url: URL) throws {
-        account(try capacity.write(value, to: url), at: url)
+        account(try capacity.writeBeyondLimit(value, to: url), at: url)
     }
 
     private func write(_ bytes: Data, to url: URL) throws {
-        account(try capacity.write(bytes, to: url), at: url)
+        account(try capacity.writeBeyondLimit(bytes, to: url), at: url)
     }
 
     private func remove(_ url: URL) throws {
