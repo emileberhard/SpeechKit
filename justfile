@@ -1,3 +1,5 @@
+export DEVELOPER_DIR := shell('if [ -n "${DEVELOPER_DIR:-}" ]; then echo "$DEVELOPER_DIR"; else scripts/select-xcode; fi')
+
 default:
     @just --list
 
