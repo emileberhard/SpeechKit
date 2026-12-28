@@ -33,12 +33,10 @@ import Testing
         uploaded.dictionary = ["Uploaded"]
         let cloud = FakeCloud(profile: uploaded)
         let store = try await TestSupport.verifiedStore(directory, cloud: cloud)
-        let session = try #require(store.accountSession())
         let canonical = ["Uploaded", "Pending"]
         await cloud.holdNextProfileRead()
         let refresh = Task { try await store.refresh() }
         await cloud.waitUntilProfileReadHeld()
-        try await store.updateDictionarySnapshot(canonical, session: session)
         let duringRefresh = try await store.makePlan(context: .prose, capabilities: TestSupport.capabilities(), dictionary: canonical)
         await cloud.releaseProfileRead()
         #expect(try await refresh.value?.profile.dictionary == ["Uploaded"])
@@ -109,18 +107,6 @@ import Testing
         let prose = try await store.makePlan(context: .prose, capabilities: TestSupport.capabilities())
         #expect(prose.cleanupEnabled)
         #expect(prose.outputLanguage == "sv")
-    }
-
-    @Test func canonicalLocalDictionaryIsAppliedWithoutASecondCloudWriter() async throws {
-        let directory = try TestSupport.temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let cloud = FakeCloud(profile: TestSupport.profile)
-        let store = try await TestSupport.verifiedStore(directory, cloud: cloud)
-        let session = try #require(store.accountSession())
-        try await store.updateDictionarySnapshot(["SampleApp", "Example Project"], session: session)
-        let plan = try await store.makePlan(context: .chat, capabilities: TestSupport.capabilities())
-        #expect(plan.dictionary == ["SampleApp", "Example Project"])
-        #expect(await cloud.profileValue?.dictionary == TestSupport.profile.dictionary)
     }
 
     @Test func explicitResetRecoveryRestoresTheAccountBoundCachedProfile() async throws {

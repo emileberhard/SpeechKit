@@ -335,7 +335,7 @@ separate local directory per container. The library never chooses a container.
 unconfirmed; it is not encoded, so a decoded plan has none. `status().failures`
   exposes individual recovery/publication failures without blocking healthy captures.
   Profile edits require the editor's frozen account session.
-  The containing app updates its local canonical dictionary through `updateDictionarySnapshot`;
+  An app with newer local dictionary terms passes them to `makePlan(context:capabilities:dictionary:)`;
   this changes no CloudKit vocabulary records.
 - Recent sharing (iOS containing apps): pass
   `recent: .publisher(groupIdentifier:environment:)` in the producer that
