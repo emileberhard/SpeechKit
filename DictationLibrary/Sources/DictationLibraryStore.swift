@@ -96,11 +96,32 @@ public actor DictationLibraryStore {
     private let capacity: LibraryCapacity
     private static let captureHeadroomBytes: Int64 = 16_384
     private var epoch = UUID()
-    private nonisolated let sessionSnapshot = Mutex<DictationAccountSession?>(nil)
-    private var session: DictationAccountSession? {
-        get { sessionSnapshot.withLock { $0 } }
-        set { sessionSnapshot.withLock { $0 = newValue } }
+    private enum Account: Sendable {
+        case unknown
+        case signedOut
+        case unconfirmed(DictationAccountSession)
+        case confirmed(DictationAccountSession, profileFetched: Bool)
+
+        var session: DictationAccountSession? {
+            switch self {
+            case .unknown, .signedOut: nil
+            case .unconfirmed(let session), .confirmed(let session, _): session
+            }
+        }
     }
+    private struct Retry: Sendable {
+        let id: UUID
+        let requestedByServer: Bool
+        let task: Task<Void, Never>
+    }
+    private nonisolated let accountState = Mutex(Account.unknown)
+    private var account: Account {
+        get { accountState.withLock { $0 } }
+        set { accountState.withLock { $0 = newValue } }
+    }
+    private var session: DictationAccountSession? { account.session }
+    private var confirmed: Bool { if case .confirmed = account { true } else { false } }
+    private var profileFetched: Bool { if case .confirmed(_, profileFetched: true) = account { true } else { false } }
     private var profile: DictationProfileState = .unverified
     private var profileRevision = UUID()
     private var accountObserver: NotificationCenter.ObservationToken?
@@ -140,16 +161,12 @@ public actor DictationLibraryStore {
     private let schedule: PublicationSchedule?
     private let resultWindow: Duration
     private let textWindow: Duration
-    private var confirmed = false
-    private var profileFetched = false
     private var confirmation = 0
     private var verifiedAccount: VerifiedAccount?
     private var lastVerified: String? { verifiedAccount?.signedOut == true ? nil : verifiedAccount?.accountIdentifier }
-    private var awaitingAccountNotification = false
     private var retryAttempt = 0
     private var retryAfter: Duration?
-    private var retryTask: (id: UUID, task: Task<Void, Never>)?
-    private var retryRequestedByServer = false
+    private var retry: Retry?
     private var networkTask: Task<Void, Never>?
     private var networkSatisfied = true
     private var outcomeObservers: [UUID: AsyncStream<DictationPublicationOutcome>.Continuation] = [:]
@@ -189,7 +206,7 @@ public actor DictationLibraryStore {
         for observer in observers.values { observer.finish() }
         for observer in outcomeObservers.values { observer.finish() }
         for observer in recentObservers.values { observer.finish() }
-        retryTask?.task.cancel()
+        retry?.task.cancel()
         networkTask?.cancel()
         earlyTask?.cancel()
         recentTask?.cancel()
@@ -203,7 +220,7 @@ public actor DictationLibraryStore {
         try await measurement.value
     }
 
-    public nonisolated func accountSession() -> DictationAccountSession? { sessionSnapshot.withLock { $0 } }
+    public nonisolated func accountSession() -> DictationAccountSession? { accountState.withLock { $0.session } }
     public func profileState() -> DictationProfileState { profile }
     public func confirmedSession() -> DictationAccountSession? { confirmed ? session : nil }
 
@@ -234,9 +251,7 @@ public actor DictationLibraryStore {
 
     func accountStatusDidChange() {
         confirmation += 1
-        confirmed = false
-        profileFetched = false
-        awaitingAccountNotification = false
+        account = session.map(Account.unconfirmed) ?? .unknown
         retryAttempt = 0
         recentChanged()
         guard schedule != nil else { return }
@@ -247,9 +262,7 @@ public actor DictationLibraryStore {
     func accountDidChange() {
         epoch = UUID()
         let hadSession = session != nil
-        session = nil
-        confirmed = false
-        profileFetched = false
+        account = .unknown
         profile = .unverified
         retryAttempt = 0
         if hadSession { for observer in observers.values { observer.yield(nil) } }
@@ -259,7 +272,7 @@ public actor DictationLibraryStore {
     private func signedOut() {
         accountDidChange()
         profile = .unavailable
-        awaitingAccountNotification = true
+        account = .signedOut
         maintainRecent(account: nil)
         guard var record = verifiedAccount, record.signedOut != true else { return }
         record.signedOut = true
@@ -290,7 +303,7 @@ public actor DictationLibraryStore {
     }
 
     private func scheduleRetryUnlessPending() {
-        if retryTask == nil, !publishing { _ = scheduleRetry() }
+        if retry == nil, !publishing { _ = scheduleRetry() }
     }
 
     private func resolveAccount() async throws {
@@ -305,72 +318,79 @@ public actor DictationLibraryStore {
         do {
             let identity: String?
             do { identity = try await cloud.accountIdentifier() } catch { throw cloudError(error) }
-            guard let account = identity else {
+            guard let identifier = identity else {
                 guard generation == epoch else { throw DictationLibraryError.accountChanged }
                 signedOut()
                 throw DictationLibraryError.accountUnavailable
             }
             guard generation == epoch else { throw DictationLibraryError.accountChanged }
-            if let session, session.accountIdentifier != account {
+            if let session, session.accountIdentifier != identifier {
                 accountDidChange()
                 throw DictationLibraryError.accountChanged
             }
             if session == nil {
-                session = DictationAccountSession(accountIdentifier: account, epoch: epoch)
+                account = .unconfirmed(DictationAccountSession(accountIdentifier: identifier, epoch: epoch))
                 for observer in observers.values { observer.yield(session) }
             }
-            if attempt == confirmation { confirmed = true }
-            awaitingAccountNotification = false
-            let cachedURL = files.profileFile(account)
+            if attempt == confirmation, case .unconfirmed(let session) = account { account = .confirmed(session, profileFetched: false) }
+            let cachedURL = files.profileFile(identifier)
             if FileManager.default.fileExists(atPath: cachedURL.path) {
                 let cached = try LibraryFiles.read(DictationProfileSnapshot.self, at: cachedURL)
-                guard cached.accountIdentifier == account else { throw DictationLibraryError.accountChanged }
+                guard cached.accountIdentifier == identifier else { throw DictationLibraryError.accountChanged }
                 profile = .ready(cached)
                 profileObserved(cached, fetched: false)
             }
             if recentMaintainedEpoch != generation {
                 recentMaintainedEpoch = generation
-                maintainRecent(account: account)
+                maintainRecent(account: identifier)
             }
             recentChanged()
             startEarlyResults()
             try await measuredCapacity()
-            guard generation == epoch, session?.accountIdentifier == account else { throw DictationLibraryError.accountChanged }
-            try rememberVerifiedAccount(account)
+            guard generation == epoch, session?.accountIdentifier == identifier else { throw DictationLibraryError.accountChanged }
+            try rememberVerifiedAccount(identifier)
             let value: DictationProfile?
             let revision = profileRevision
             do { value = try await cloud.profile() }
             catch {
-                guard generation == epoch, session?.accountIdentifier == account else { throw DictationLibraryError.accountChanged }
-                profileFetched = false
+                guard generation == epoch, session?.accountIdentifier == identifier else { throw DictationLibraryError.accountChanged }
+                noteProfile(fetched: false)
                 let failure = cloudError(error)
-                if case .ready(let cached) = profile, cached.accountIdentifier == account { return cached }
+                if case .ready(let cached) = profile, cached.accountIdentifier == identifier { return cached }
                 throw failure
             }
             let confirmedIdentity: String?
             do { confirmedIdentity = try await cloud.accountIdentifier() } catch { throw cloudError(error) }
             guard generation == epoch else { throw DictationLibraryError.accountChanged }
-            guard confirmedIdentity == account else {
+            guard confirmedIdentity == identifier else {
                 if confirmedIdentity == nil { signedOut(); throw DictationLibraryError.accountUnavailable }
                 accountDidChange()
                 throw DictationLibraryError.accountChanged
             }
-            profileFetched = attempt == confirmation
+            noteProfile(fetched: attempt == confirmation)
             if revision != profileRevision {
                 if case .ready(let snapshot) = profile { return snapshot }
                 if case .absent = profile { return nil }
                 throw DictationLibraryError.profileUnavailable
             }
             guard let value else { profile = .absent; return nil }
-            let snapshot = DictationProfileSnapshot(accountIdentifier: account, refreshedAt: .now, profile: value)
-            try capacity.writeBeyondLimit(snapshot, to: cachedURL)
-            profile = .ready(snapshot)
-            profileObserved(snapshot, fetched: true)
-            return snapshot
+            return try hold(value, account: identifier)
         } catch {
             if generation == epoch, case .ready = profile {} else if generation == epoch { profile = .unavailable }
             throw Self.libraryError(error)
         }
+    }
+
+    private func noteProfile(fetched: Bool) {
+        if case .confirmed(let session, _) = account { account = .confirmed(session, profileFetched: fetched) }
+    }
+
+    private func hold(_ value: DictationProfile, account: String) throws -> DictationProfileSnapshot {
+        let snapshot = DictationProfileSnapshot(accountIdentifier: account, refreshedAt: .now, profile: value)
+        try capacity.writeBeyondLimit(snapshot, to: files.partition(account).appending(path: "profile.json"))
+        profile = .ready(snapshot)
+        profileObserved(snapshot, fetched: true)
+        return snapshot
     }
 
     private static func libraryError(_ error: any Error) -> any Error {
@@ -393,7 +413,9 @@ public actor DictationLibraryStore {
         try await cloud.saveProfile(value)
         try validateAccountSession(lease)
         profileRevision = UUID()
-        _ = try await refresh()
+        _ = try hold(value, account: lease.accountIdentifier)
+        _ = try? await refresh()
+        try validateAccountSession(lease)
     }
 
     public func updateDictionarySnapshot(_ terms: [String], session lease: DictationAccountSession) throws {
@@ -648,7 +670,7 @@ public actor DictationLibraryStore {
                 }
                 let recovery = Task {
                     let sealed = try await Self.sealInterrupted(capture, pcm: pcm, original: original, capacity: capacity)
-                    try capacity.write(sealed, to: LibraryFiles.captureFile(in: folder))
+                    try capacity.writeBeyondLimit(sealed, to: LibraryFiles.captureFile(in: folder))
                     try capacity.remove(LibraryFiles.journalDirectory(in: folder))
                     journal.update([sealed.id]) { $0.savedAt = .now }
                     requestRecent(sealed.id)
@@ -1036,14 +1058,15 @@ public actor DictationLibraryStore {
     }
 
     private func scheduleRetry() -> Duration? {
-        guard let schedule, !awaitingAccountNotification else { return nil }
+        guard let schedule else { return nil }
+        if case .signedOut = account { return nil }
         let delay = retryAfter ?? schedule.delay(attempt: retryAttempt)
-        retryRequestedByServer = retryAfter != nil
+        let requestedByServer = retryAfter != nil
         retryAfter = nil
         retryAttempt += 1
         cancelRetry()
         let id = UUID()
-        retryTask = (id, Task { [weak self] in
+        retry = Retry(id: id, requestedByServer: requestedByServer, task: Task { [weak self] in
             do { try await schedule.sleep(delay) } catch { return }
             await self?.retryFired(id)
         })
@@ -1051,25 +1074,25 @@ public actor DictationLibraryStore {
     }
 
     private func cancelRetry() {
-        retryTask?.task.cancel()
-        retryTask = nil
+        retry?.task.cancel()
+        retry = nil
     }
 
     private func retryFired(_ id: UUID) async {
-        guard retryTask?.id == id else { return }
-        retryTask = nil
+        guard retry?.id == id else { return }
+        retry = nil
         await automaticPass(.retry)
     }
 
     private func newWorkArrived() {
         retryAttempt = 0
-        if retryTask != nil, !retryRequestedByServer { _ = scheduleRetry() }
+        if let retry, !retry.requestedByServer { _ = scheduleRetry() }
     }
 
     func networkPathChanged(satisfied: Bool) {
         let restored = satisfied && !networkSatisfied
         networkSatisfied = satisfied
-        guard restored, retryTask != nil, !retryRequestedByServer else { return }
+        guard restored, let retry, !retry.requestedByServer else { return }
         cancelRetry()
         startAutomaticPass(.networkRestored)
     }
@@ -1534,8 +1557,8 @@ public actor DictationLibraryStore {
             accountDidChange()
             throw DictationLibraryError.accountChanged
         }
-        if attempt == confirmation, !confirmed {
-            confirmed = true
+        if attempt == confirmation, case .unconfirmed = account {
+            account = .confirmed(lease, profileFetched: false)
             recentChanged()
             startEarlyResults()
         }

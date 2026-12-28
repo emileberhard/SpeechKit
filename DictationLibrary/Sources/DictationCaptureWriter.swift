@@ -210,13 +210,12 @@ public final class DictationCaptureWriter: Sendable {
             try OpusOriginal.seal(pcm: pcm, sampleRate: rate, destination: original, capacity: capacity)
             capture.originalSHA256 = try LibraryFiles.hashFile(original)
             capture.originalByteCount = Int64(try original.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
-            try capacity.write(capture, to: LibraryFiles.captureFile(in: folder))
+            try capacity.writeBeyondLimit(capture, to: LibraryFiles.captureFile(in: folder))
             try RecordingFileSystem.remove(LibraryFiles.journalDirectory(in: folder))
             capacity.release(count + metadataBytes)
             sealed(id)
         } catch {
             capture.interrupted = true
-            try capacity.write(capture, to: LibraryFiles.captureFile(in: folder))
             throw IncompleteLibraryCapture(capture: capture, cause: error)
         }
         if let failure { throw IncompleteLibraryCapture(capture: capture, cause: failure) }
@@ -270,7 +269,7 @@ enum OpusOriginal {
             guard failure == nil else { return kAudioFileUnspecifiedError }
             do {
                 if end > reserved {
-                    try capacity.reserve(end - reserved)
+                    capacity.grow(end - reserved)
                     reserved = end
                 }
                 try write()

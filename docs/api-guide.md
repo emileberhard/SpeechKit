@@ -334,7 +334,9 @@ separate local directory per container. The library never chooses a container.
   a plan and its capture belong to, or nil for a plan made while the account was
 unconfirmed; it is not encoded, so a decoded plan has none. `status().failures`
   exposes individual recovery/publication failures without blocking healthy captures.
-  Profile edits require the editor's frozen account session.
+  Profile edits require the editor's frozen account session. A profile
+  `saveProfile` has stored in iCloud is the held profile at once, also when
+  fetching it back fails.
   The containing app updates its local canonical dictionary through `updateDictionarySnapshot`;
   this changes no CloudKit vocabulary records.
 - Recent sharing (iOS containing apps): pass
@@ -388,11 +390,13 @@ unconfirmed; it is not encoded, so a decoded plan has none. `status().failures`
   capture (`current`, `awaitingVerification`, `otherAccount`, `held`) or
   `unknown`. `capture(id:)` and `validateCapture(id:)` accept `current` and
   `awaitingVerification` captures.
-- Unacknowledged originals are never evicted. At the cap `beginCapture` or a
-  seal throws `capacityExceeded` and the audio stays. The profile cache and
-  release markers, result text, upload receipts and account stamps are small and
-  written even at the cap, so a full store loses no text and can still refresh,
-  finish uploads and free space. `publishPending()`
+- Unacknowledged originals are never evicted. At the cap `beginCapture` throws
+  `capacityExceeded`, and a recording that reaches it keeps the audio so far:
+  `finish()` seals that and throws `IncompleteLibraryCapture` with
+  `capacityExceeded` as its cause. Sealing frees more than it writes, and the
+  profile cache, release markers, result text, upload receipts and account
+  stamps are small, so all of them are written even at the cap: a full store loses no
+  text and can still refresh, finish uploads and free space. `publishPending()`
   releases the current account's oldest originals whose records are all
   acknowledged by CloudKit until the store is at most half full, or until only
   unacknowledged, held and other-account audio remains; this is the only
@@ -435,7 +439,10 @@ unconfirmed; it is not encoded, so a decoded plan has none. `status().failures`
   `retainAllOriginals()` replicates everything within `capacityBytes` and reports
   a shortfall; `addResult(_:session:)` (`async`) durably appends new versions to their frozen
   account partition, including late results after an account switch.
-  `publishPendingResults(session:)` separately uploads that outbox.
+  `publishPendingResults(session:)` separately uploads that outbox; a result
+  iCloud refuses stays pending and is thrown after the others are sent.
+  `capacityBytes` limits downloaded originals only: at the limit the catch-up
+  and new versions are still written.
   `reseedPublication(session:)` restores retained metadata, versions and audio
   after an explicit same-account recovery decision. `export(to:)` writes the sealed
   snapshot below. Cloud deletions are never applied; a deleted zone throws

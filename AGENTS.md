@@ -47,6 +47,9 @@ require the entry to survive before checking that its original is gone.
   audio; overflow and stalls fail visibly.
 - **Accounts never mix.** Assign a capture only as "Account continuity" in the
   architecture record allows. Recheck the account and session after each suspension.
+  Derive the session and confirmation from the single account state.
+- **Storage limits govern new audio.** Keep sealing, writing receipts and text,
+  and catching up even when recording and downloading originals must stop.
 - **Disk is authoritative.** The store's index and the archive's catalog only pick
   candidates: re-read a capture before changing it. Every archive write runs in a
   mutation scope, closed before the next network wait.
