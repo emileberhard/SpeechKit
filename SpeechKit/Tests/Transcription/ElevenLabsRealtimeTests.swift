@@ -3,255 +3,96 @@ import Testing
 @testable import SpeechKit
 
 struct ElevenLabsRealtimeTests {
-    @Test func buildsRealtimeWebSocketRequest() async throws {
-        let configuration = try ElevenLabsRealtimeSessionConfiguration(
-            access: .testRouter(),
-            keyterms: [" SpeechKit ", "Stockholm", ""],
-            commitStrategy: .vad
-        )
-        let session = ElevenLabsRealtimeSession(
-            configuration: configuration
-        )
+    @Test func buildsRealtimeWebSocketRequest() throws {
+        let session = ElevenLabsRealtimeSession(configuration: try .init(
+            access: .testRouter(), keyterms: [" SpeechKit ", "Stockholm", ""], languageHints: [" sv-SE ", "sv"], includeTimestamps: false
+        ))
 
-        let request = try await session.makeWebSocketRequest(languageCode: "sv")
-        let url = try #require(request.url)
-        let components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
-        let queryItems = components.queryItems ?? []
-        let items = Dictionary(uniqueKeysWithValues: queryItems.filter { $0.name != "keyterms" }.map { ($0.name, $0.value ?? "") })
-        let keyterms = queryItems.filter { $0.name == "keyterms" }.map { $0.value ?? "" }
+        let request = try session.webSocketRequest()
 
-        #expect(url.scheme == "wss")
-        #expect(items["model_id"] == "scribe_v2_realtime")
-        #expect(items["audio_format"] == "pcm_16000")
-        #expect(items["commit_strategy"] == "vad")
-        #expect(items["include_timestamps"] == "true")
-        #expect(items["language_code"] == "sv")
-        #expect(keyterms == ["SpeechKit", "Stockholm"])
-        #expect(url.host == "router.test")
-        #expect(url.path == "/vendors/elevenlabs/v1/speech-to-text/realtime")
+        #expect(request.url?.scheme == "wss")
+        #expect(request.url?.host == "router.test")
+        #expect(request.url?.path == "/vendors/elevenlabs/v1/speech-to-text/realtime")
+        #expect(request.queryItems == [
+            .init(name: "model_id", value: "scribe_v2_realtime"),
+            .init(name: "include_timestamps", value: "false"),
+            .init(name: "audio_format", value: "pcm_16000"),
+            .init(name: "commit_strategy", value: "vad"),
+            .init(name: "vad_silence_threshold_secs", value: "3.0"),
+            .init(name: "vad_threshold", value: "0.4"),
+            .init(name: "min_speech_duration_ms", value: "100"),
+            .init(name: "min_silence_duration_ms", value: "100"),
+            .init(name: "enable_logging", value: "true"),
+            .init(name: "language_code", value: "sv"),
+            .init(name: "keyterms", value: "SpeechKit"),
+            .init(name: "keyterms", value: "Stockholm"),
+        ])
         #expect(request.allHTTPHeaderFields == ["Authorization": "Bearer llmr_test"])
-    }
-
-    @Test func pinsTheOnlyPreferredLanguage() async throws {
-        let configuration = try ElevenLabsRealtimeSessionConfiguration(
-            access: .testRouter(),
-            languageHints: [" sv-SE ", "sv"]
-        )
-        let session = ElevenLabsRealtimeSession(configuration: configuration)
-
-        let conditioning = configuration.languageConditioning()
-        let request = try await session.makeWebSocketRequest(languageCode: conditioning.languageCode)
-        let url = try #require(request.url)
-        let components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
-
-        #expect(configuration.languageHints == ["sv"])
-        #expect(conditioning == ElevenLabsRealtimeLanguageConditioning(languageCode: "sv", previousText: nil))
-        #expect(components.queryItems?.first { $0.name == "language_code" }?.value == "sv")
     }
 
     @Test(arguments: [
         (["sv", "en"], "Vi pratar svenska and English."),
         (["de", "fr"], "Vi pratar Deutsch and français."),
+        (["de", "fr", "es", "pt", "it", "nl", "da", "no", "fi", "pl", "cs", "tr"], "de/fr/es/pt/it/nl/da/no/fi/pl/cs/tr"),
     ])
-    func primesAutomaticDetectionForSeveralPreferredLanguages(hints: [String], context: String) async throws {
-        let configuration = try ElevenLabsRealtimeSessionConfiguration(
-            access: .testRouter(),
-            languageHints: hints
-        )
-        let session = ElevenLabsRealtimeSession(configuration: configuration)
+    func primesAutomaticDetectionForSeveralPreferredLanguages(hints: [String], context: String) throws {
+        let configuration = try ElevenLabsRealtimeSessionConfiguration(access: .testRouter(), languageHints: hints)
 
-        let conditioning = configuration.languageConditioning()
-        let request = try await session.makeWebSocketRequest(languageCode: conditioning.languageCode)
-        let url = try #require(request.url)
-        let components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
-
-        #expect(conditioning.languageCode == nil)
-        #expect(conditioning.previousText == context)
-        #expect(components.queryItems?.contains { $0.name == "language_code" } == false)
+        #expect(configuration.languageContext == context)
+        #expect(try ElevenLabsRealtimeSession(configuration: configuration).webSocketRequest().queryValue("language_code") == nil)
     }
 
-    @Test func compactsLongLanguageContextWithoutSplittingCodes() throws {
-        let configuration = try ElevenLabsRealtimeSessionConfiguration(
-            access: .testRouter(),
-            languageHints: ["de", "fr", "es", "pt", "it", "nl", "da", "no", "fi", "pl", "cs", "tr"]
-        )
-
-        let previousText = try #require(configuration.languageConditioning().previousText)
-
-        #expect(previousText == "de/fr/es/pt/it/nl/da/no/fi/pl/cs/tr")
-        #expect(previousText.count < ElevenLabsRealtimeAPI.previousTextRecommendedLimit)
+    @Test func aPinnedLanguageNeedsNoContext() throws {
+        #expect(try ElevenLabsRealtimeSessionConfiguration(access: .testRouter(), languageHints: ["sv"]).languageContext == nil)
     }
 
-    @Test func explicitLanguageOverrideTakesPrecedence() throws {
-        let configuration = try ElevenLabsRealtimeSessionConfiguration(
-            access: .testRouter(),
-            languageHints: ["sv", "en"]
-        )
-
-        let conditioning = configuration.languageConditioning(languageCode: " de ")
-
-        #expect(conditioning == ElevenLabsRealtimeLanguageConditioning(languageCode: "de", previousText: nil))
-    }
-
-    @Test func validatesRealtimeKeytermLimits() throws {
+    @Test func validatesAndFiltersRealtimeKeyterms() throws {
         let access = try SpeechProviderAccess.testRouter()
-        #expect(throws: SpeechKitError.self) {
-            _ = try ElevenLabsRealtimeSessionConfiguration(
-                access: access,
-                keyterms: Array(repeating: "term", count: 51)
-            )
+        for keyterms in [Array(repeating: "term", count: 51), ["twenty-one characters"]] {
+            #expect(throws: SpeechKitError.self) {
+                try ElevenLabsRealtimeSessionConfiguration(access: access, keyterms: keyterms)
+            }
         }
 
-        #expect(throws: SpeechKitError.self) {
-            _ = try ElevenLabsRealtimeSessionConfiguration(
-                access: access,
-                keyterms: ["twenty-one characters"]
-            )
-        }
-    }
-
-    @Test func buildsCompatibleRealtimeKeyterms() {
-        let keyterms = ElevenLabsRealtimeSessionConfiguration.compatibleKeyterms(
+        let compatible = ElevenLabsRealtimeSessionConfiguration.compatibleKeyterms(
             from: [" SpeechKit ", "", "twenty-one characters", "Stockholm"]
         )
-
-        #expect(keyterms == ["SpeechKit", "Stockholm"])
+        #expect(compatible == ["SpeechKit", "Stockholm"])
     }
 
-    @Test func buildsProviderAcceptedCommitMessage() async throws {
-        let configuration = try ElevenLabsRealtimeSessionConfiguration(access: .testRouter())
-        let session = ElevenLabsRealtimeSession(configuration: configuration)
+    @Test func buildsAudioAndProviderAcceptedCommitMessages() throws {
+        let audio = try jsonObject(ElevenLabsRealtimeAPI.InputAudioChunk(audioBase64: "AQI=", commit: false, previousText: "Vi pratar"))
+        let commit = try jsonObject(ElevenLabsRealtimeAPI.InputAudioChunk.commit)
 
-        let message = try await session.makeCommitMessage()
-        let object = try #require(
-            JSONSerialization.jsonObject(with: Data(message.utf8)) as? [String: Any]
-        )
-
-        #expect(object["message_type"] as? String == "input_audio_chunk")
-        #expect(object["audio_base_64"] as? String == "")
-        #expect(object["commit"] as? Bool == true)
-        #expect(object["sample_rate"] as? Int == 16_000)
+        #expect(audio as NSDictionary == [
+            "message_type": "input_audio_chunk", "audio_base_64": "AQI=", "commit": false, "sample_rate": 16_000, "previous_text": "Vi pratar",
+        ])
+        #expect(commit as NSDictionary == [
+            "message_type": "input_audio_chunk", "audio_base_64": "", "commit": true, "sample_rate": 16_000,
+        ])
     }
 
-    @Test func decodesStableFinalTranscript() throws {
-        let json = """
-        {
-          "message_type": "final_transcript",
-          "text": "hej example"
-        }
-        """
-
-        let event = try ElevenLabsRealtimeAPI.decodeEvent(from: Data(json.utf8))
-        guard case .finalTranscript(let text) = event else {
-            Issue.record("Expected stable final transcript")
-            return
-        }
-
-        #expect(text == "hej example")
+    @Test func finalizesOnThePlainCommitWithoutTimestamps() throws {
+        var decoder = ElevenLabsRealtimeDecoder(includesTimestamps: false)
+        #expect(try decoder.decode(json: #"{"message_type":"session_started","session_id":"s","config":{"sample_rate":16000}}"#) == [.ready])
+        #expect(try decoder.decode(json: #"{"message_type":"partial_transcript","text":"h"}"#).isEmpty)
+        #expect(try decoder.decode(json: #"{"message_type":"final_transcript","text":"hi"}"#).isEmpty)
+        #expect(try decoder.decode(json: #"{"message_type":"committed_transcript","text":"hi"}"#) == .finalized("hi"))
+        #expect(try decoder.decode(json: #"{"message_type":"committed_transcript","text":""}"#) == .finalized(""))
     }
 
-    @Test func decodesCommittedTranscriptWithTimestamps() throws {
-        let json = """
-        {
-          "message_type": "committed_transcript_with_timestamps",
-          "text": "hej example",
-          "language_code": "sv",
-          "words": [
-            {
-              "text": "hej",
-              "start": 0.0,
-              "end": 0.2,
-              "type": "word",
-              "speaker_id": "speaker_0",
-              "characters": [
-                {
-                  "text": "h",
-                  "start": 0.0,
-                  "end": 0.05
-                },
-                "e"
-              ]
-            }
-          ]
-        }
-        """
-
-        let event = try ElevenLabsRealtimeAPI.decodeEvent(from: Data(json.utf8))
-        guard case .committedTranscriptWithTimestamps(let text, let languageCode, let words) = event else {
-            Issue.record("Expected committed transcript with timestamps")
-            return
-        }
-
-        #expect(text == "hej example")
-        #expect(languageCode == "sv")
-        #expect(words?.count == 1)
-        #expect(words?.first?.speakerID == "speaker_0")
-        #expect(words?.first?.characters?.map(\.text) == ["h", "e"])
+    @Test func finalizesOnTheTimestampedCommitWhenTimestampsAreRequested() throws {
+        var decoder = ElevenLabsRealtimeDecoder(includesTimestamps: true)
+        #expect(try decoder.decode(json: #"{"message_type":"committed_transcript","text":"hi"}"#) == .committed("hi"))
+        #expect(try decoder.decode(
+            json: #"{"message_type":"committed_transcript_with_timestamps","text":"hi","language_code":"sv","words":null}"#
+        ) == .finalized())
     }
 
-    @Test func decodesCommittedTranscriptWithNullWords() throws {
-        let json = """
-        {
-          "message_type": "committed_transcript_with_timestamps",
-          "text": "",
-          "language_code": "sv",
-          "words": null
-        }
-        """
-
-        let event = try ElevenLabsRealtimeAPI.decodeEvent(from: Data(json.utf8))
-        guard case .committedTranscriptWithTimestamps(let text, _, let words) = event else {
-            Issue.record("Expected committed transcript with timestamps")
-            return
-        }
-
-        #expect(text.isEmpty)
-        #expect(words == nil)
-        #expect(ElevenLabsRealtimeSession.transcriptionEvents(from: event, includesTimestamps: true) == [.finalizationCompleted])
-    }
-
-    @Test func decodesSessionStarted() throws {
-        let json = """
-        {
-          "message_type": "session_started",
-          "session_id": "session_123",
-          "config": {
-            "sample_rate": 16000,
-            "audio_format": "pcm_16000",
-            "language_code": "en",
-            "commit_strategy": "vad",
-            "model_id": "scribe_v2_realtime",
-            "include_timestamps": true
-          }
-        }
-        """
-
-        let event = try ElevenLabsRealtimeAPI.decodeEvent(from: Data(json.utf8))
-        guard case .sessionStarted(let started) = event else {
-            Issue.record("Expected session started event")
-            return
-        }
-
-        #expect(started.sessionID == "session_123")
-        #expect(started.sampleRate == 16_000)
-        #expect(started.commitStrategy == .vad)
-        #expect(started.includeTimestamps == true)
-    }
-
-    @Test func decodesServerErrors() throws {
-        let json = """
-        {
-          "message_type": "rate_limited",
-          "error": "Too many requests"
-        }
-        """
-
-        let error = try #require(throws: ElevenLabsRealtimeSessionError.self) {
-            _ = try ElevenLabsRealtimeAPI.decodeEvent(from: Data(json.utf8))
-        }
-        guard case .server("rate_limited", "Too many requests") = error else {
-            Issue.record("Expected the server error, got \(error)")
-            return
+    @Test func surfacesServerErrors() {
+        var decoder = ElevenLabsRealtimeDecoder(includesTimestamps: false)
+        #expect(throws: RealtimeSessionError.server(message: "ElevenLabs realtime rate_limited: Too many requests")) {
+            try decoder.decode(json: #"{"message_type":"rate_limited","error":"Too many requests"}"#)
         }
     }
 }

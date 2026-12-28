@@ -671,10 +671,7 @@ do {
   finished body awaits a response. Idle capture with no queued bytes does not
   count as a stall. Azure saved-recording uploads use the same 8-second upload
   stall limit and a 30-second response deadline after the body is sent.
-  Shared URLSession configuration values are unchanged. The progressive realtime
-  adapter exposes `uploadedBodyByteCount` for content-free stop diagnostics:
-  `nil` before an upload exists, otherwise the transport's actual body-byte
-  count, retained after disconnect. This includes multipart and WAV framing.
+  Shared URLSession configuration values are unchanged.
 - **Cancelling.** `cancel()` tears the session down. Cancelling the task that
   awaits `finish()` throws `CancellationError`, never partial text.
 - **Ownership.** The dictation connects and disconnects its session; do not
@@ -685,12 +682,12 @@ do {
 - `OpenAIProviderConfiguration(access:model:)`
 - `AzureSpeechProviderConfiguration(access:model:apiVersion:modelOptions:)`
 - `AssemblyAIProviderConfiguration(access:pollInterval:speechModels:)`
-- `AssemblyAIRealtimeSessionConfiguration(access:modelID:keyterms:languageHints:prompt:mode:)`
+- `AssemblyAIRealtimeSessionConfiguration(access:keyterms:languageHints:)`
 - `ElevenLabsProviderConfiguration(access:)`
-- `GeminiTranscribeProviderConfiguration(access:modelID:mode:)`
-- `GeminiRealtimeSessionConfiguration(access:modelID:customVocabulary:languageHints:mode:)`
-- `ElevenLabsRealtimeSessionConfiguration(access:..., keyterms:languageHints:)`
-- `OpenAIRealtimeSessionConfiguration(access:modelID:customVocabulary:languageHints:)`
+- `GeminiTranscribeProviderConfiguration(access:mode:)`
+- `GeminiRealtimeSessionConfiguration(access:customVocabulary:languageHints:mode:)`
+- `ElevenLabsRealtimeSessionConfiguration(access:keyterms:languageHints:includeTimestamps:commitStrategy:)`
+- `OpenAIRealtimeSessionConfiguration(access:modelID:customVocabulary:languageHints:turnDetection:transcriptionDelay:noiseReduction:)`
 
 ## Provider-Neutral Realtime Sessions
 
@@ -744,99 +741,44 @@ The stream stays open until `disconnect()`, then finishes normally. Only
 provider or transport failures throw. `RealtimeTranscript` joins committed segments and skips
 segments that contain only sound-event tags such as `[music]`.
 
-## Realtime ElevenLabs
-
-Batch transcription still uses `TranscriptionEngine`.
-
-Realtime ElevenLabs is exposed separately because it is a streaming session, not a one-shot batch request:
+### ElevenLabs
 
 ```swift
-import SpeechKit
-
-let configuration = try ElevenLabsRealtimeSessionConfiguration(
+let session = ElevenLabsRealtimeSession(configuration: try .init(
     access: .router(router),
     keyterms: ElevenLabsRealtimeSessionConfiguration.compatibleKeyterms(
         from: ["SpeechKit", "Stockholm"]
     ),
-    languageHints: ["sv", "en"]
-)
-let session = ElevenLabsRealtimeSession(configuration: configuration)
-let events = try await session.connect()
-
-for try await event in events {
-    switch event {
-    case .partialTranscript(let text):
-        print(text)
-    case .finalTranscript(let text):
-        print(text)
-    case .finalTranscriptWithTimestamps(let text, _, let words):
-        print(text, words)
-    case .committedTranscript(let text):
-        print(text)
-    case .committedTranscriptWithTimestamps(let text, _, let words):
-        print(text, words)
-    case .sessionStarted:
-        break
-    }
-}
+    languageHints: ["sv", "en"],
+    includeTimestamps: false
+))
 ```
 
 One language hint pins ElevenLabs' `language_code`. With several ordered hints,
 SpeechKit leaves automatic detection enabled and sends a compact, dynamically
 generated language context as `previous_text` on the first audio chunk only.
-Passing `languageCode` to `connect` remains an explicit per-session override.
 
-## Realtime AssemblyAI
+### AssemblyAI
 
-AssemblyAI realtime uses the current Streaming v3 protocol and defaults to
-Universal-3.5 Pro. Audio chunks are raw PCM binary frames. `requestCommit()` is
+AssemblyAI realtime uses the Streaming v3 protocol with Universal-3.5 Pro.
+Audio chunks are raw PCM binary frames. `requestCommit()` is
 final for the session: it sends `ForceEndpoint`, which ends an active turn, and
 then `Terminate`. Every turn arrives before the provider's `Termination`, which
 is the finalization, so a turn that already ended during a pause before the stop
-is kept. Later audio or a second commit throws
-`AssemblyAIRealtimeSessionError.alreadyCommitted`. Without a commit, normal
+is kept. Later audio or a second commit throws. Without a commit,
 `disconnect()` sends `Terminate` and keeps reading for up to five seconds so the
 server can flush in-flight turns before the socket closes.
 
-```swift
-let configuration = try AssemblyAIRealtimeSessionConfiguration(
-    access: .router(router),
-    keyterms: AssemblyAIRealtimeSessionConfiguration.compatibleKeyterms(
-        from: ["SpeechKit", "Stockholm"]
-    ),
-    languageHints: ["sv", "en"],
-    mode: .maximumAccuracy
-)
-let session = AssemblyAIRealtimeSession(configuration: configuration)
-let events = try await session.connect()
-```
-
-## Realtime OpenAI
-
-OpenAI realtime transcription is also exposed as a streaming session:
+### OpenAI
 
 ```swift
-import SpeechKit
-
-let configuration = try OpenAIRealtimeSessionConfiguration(
+let session = OpenAIRealtimeSession(configuration: try .init(
     access: .router(router),
     modelID: "gpt-realtime-whisper",
+    languageHints: ["en"],
     transcriptionDelay: .high,
     noiseReduction: .nearField
-)
-let session = OpenAIRealtimeSession(configuration: configuration)
-let events = try await session.connect(languageCode: "en")
-
-for try await event in events {
-    switch event {
-    case .partialTranscript(_, let delta):
-        print(delta)
-    case .committedTranscript(_, let transcript):
-        print(transcript)
-    case .sessionUpdated:
-        break
-    }
-}
+))
 ```
 
 `gpt-realtime-whisper` requires turn detection to remain disabled. Its

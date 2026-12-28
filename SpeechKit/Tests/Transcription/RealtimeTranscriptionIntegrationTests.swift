@@ -21,19 +21,17 @@ struct RealtimeTranscriptionIntegrationTests {
     )
     private let realtimeVocabulary = ["SpeechKit", "Stockholm", "dictation"]
 
-    @Test(arguments: [AssemblyAIRealtimeMode.balanced, .maximumAccuracy])
-    func assemblyAIUniversal35ProPreservesTheAbruptEnding(mode: AssemblyAIRealtimeMode) async throws {
+    @Test func assemblyAIUniversal35ProPreservesTheAbruptEnding() async throws {
         try requireIntegrationEnabled()
         let configuration = try AssemblyAIRealtimeSessionConfiguration(
             access: IntegrationAccess.provider("assemblyai"),
             keyterms: AssemblyAIRealtimeSessionConfiguration.compatibleKeyterms(from: realtimeVocabulary),
-            languageHints: ["en"],
-            mode: mode
+            languageHints: ["en"]
         )
 
         try await assertTranscribesFixture(
             AssemblyAIRealtimeSession(configuration: configuration),
-            providerName: "AssemblyAI universal-3-5-pro (\(mode.rawValue))"
+            providerName: "AssemblyAI universal-3-5-pro"
         )
     }
 

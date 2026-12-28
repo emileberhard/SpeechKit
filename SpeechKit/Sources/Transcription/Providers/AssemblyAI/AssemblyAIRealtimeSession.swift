@@ -1,81 +1,45 @@
 import Foundation
 import OSLog
 
-public actor AssemblyAIRealtimeSession {
+public actor AssemblyAIRealtimeSession: RealtimeTranscriptionSession {
+    public nonisolated var sampleRate: Int { 16_000 }
+
+    private static let provider = "AssemblyAI realtime"
+    private static let endpoint = URL(string: "wss://streaming.assemblyai.com/v3/ws")!
     private let logger = Logger(subsystem: "SpeechKit", category: "AssemblyAIRealtimeSession")
     private let configuration: AssemblyAIRealtimeSessionConfiguration
-    private let endpoint = URL(string: "wss://streaming.assemblyai.com/v3/ws")!
-    private let connection: RealtimeWebSocketConnection<AssemblyAIRealtimeEvent>
-
-    private var sentChunkCount = 0
+    private let connection: RealtimeWebSocketConnection
     private var hasCommitted = false
 
-    public init(
-        configuration: AssemblyAIRealtimeSessionConfiguration,
-        session: URLSession? = nil
-    ) {
+    public init(configuration: AssemblyAIRealtimeSessionConfiguration) {
         self.configuration = configuration
-        self.connection = RealtimeWebSocketConnection(
-            providerName: "AssemblyAI realtime",
-            logger: logger,
-            session: session ?? SpeechKitURLSessionFactory.realtimeSession(for: configuration.access),
-            relay: configuration.access.relay,
-            decodeEvent: AssemblyAIRealtimeAPI.decodeEvent(from:),
-            isReadyEvent: { event in
-                if case .sessionStarted = event { return true }
-                return false
-            },
-            isTerminalEvent: { event in
-                if case .sessionTerminated = event { return true }
-                return false
-            },
-            alreadyConnectedError: AssemblyAIRealtimeSessionError.alreadyConnected,
-            notConnectedError: AssemblyAIRealtimeSessionError.notConnected,
-            invalidMessageError: AssemblyAIRealtimeSessionError.invalidMessage,
-            pingInterval: nil
-        )
+        connection = RealtimeWebSocketConnection(provider: Self.provider, access: configuration.access, pingInterval: nil)
     }
 
-    public func connect(languageCode: String? = nil) async throws -> AsyncThrowingStream<AssemblyAIRealtimeEvent, Error> {
-        let request = try makeWebSocketRequest(languageCode: languageCode)
-        let stream = try await connection.connect(request: request)
-        sentChunkCount = 0
+    public func connectTranscription() async throws -> AsyncThrowingStream<RealtimeTranscriptionEvent, Error> {
+        let stream = try await connection.connect(webSocketRequest(), decoder: AssemblyAIRealtimeDecoder())
         hasCommitted = false
         return stream
     }
 
-    public func waitUntilReady() async throws {
-        try await connection.waitUntilReady()
-    }
-
     public func sendAudioChunk(_ audioData: Data) async throws {
         guard !audioData.isEmpty else { return }
-        guard !hasCommitted else { throw AssemblyAIRealtimeSessionError.alreadyCommitted }
-
-        try await waitUntilReady()
-        try await connection.send(.data(audioData))
-        sentChunkCount += 1
-        if sentChunkCount == 1 {
-            logger.info("Sent first AssemblyAI realtime audio chunk (\(audioData.count, privacy: .public) bytes)")
-        }
+        guard !hasCommitted else { throw RealtimeSessionError.alreadyCommitted(provider: Self.provider) }
+        try await connection.send(audio: audioData)
     }
 
     public func requestCommit() async throws {
-        guard !hasCommitted else { throw AssemblyAIRealtimeSessionError.alreadyCommitted }
-        try await waitUntilReady()
-        guard !hasCommitted else { throw AssemblyAIRealtimeSessionError.alreadyCommitted }
+        guard !hasCommitted else { throw RealtimeSessionError.alreadyCommitted(provider: Self.provider) }
         hasCommitted = true
-        try await connection.send(makeCommitMessage())
-        try await connection.send(makeTerminationMessage())
-        logger.info("Ended AssemblyAI realtime session after \(self.sentChunkCount, privacy: .public) chunks")
+        try await connection.send(AssemblyAIRealtimeCommand.forceEndpoint)
+        try await connection.send(AssemblyAIRealtimeCommand.terminate)
     }
 
-    public func disconnect(code: URLSessionWebSocketTask.CloseCode = .normalClosure) async {
-        if code == .normalClosure, !hasCommitted, await connection.isReady {
+    public func disconnect() async {
+        if !hasCommitted, await connection.isReady {
             do {
-                try await connection.send(makeTerminationMessage())
-                let terminated = try await connection.waitUntilTerminal(timeout: .seconds(5))
-                if !terminated {
+                try await connection.send(AssemblyAIRealtimeCommand.terminate)
+                if try await !connection.waitUntilTerminated(timeout: .seconds(5)) {
                     logger.warning("Timed out waiting for AssemblyAI realtime termination")
                 }
             } catch {
@@ -83,72 +47,21 @@ public actor AssemblyAIRealtimeSession {
             }
         }
 
-        await connection.disconnect(code: code)
-        sentChunkCount = 0
+        await connection.disconnect()
         hasCommitted = false
     }
 
-    func makeWebSocketRequest(languageCode: String?) throws -> URLRequest {
-        guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else {
-            throw AssemblyAIRealtimeSessionError.invalidURL
-        }
-
+    nonisolated func webSocketRequest() throws -> URLRequest {
         var queryItems = [
-            URLQueryItem(name: "sample_rate", value: String(configuration.sampleRate)),
-            URLQueryItem(name: "speech_model", value: configuration.modelID),
-            URLQueryItem(name: "mode", value: configuration.mode.rawValue),
+            URLQueryItem(name: "sample_rate", value: String(sampleRate)),
+            URLQueryItem(name: "speech_model", value: "universal-3-5-pro"),
+            URLQueryItem(name: "mode", value: "balanced"),
         ]
-
-        let override = languageCode.map { distinctBaseLanguageCodes(from: [$0]) } ?? []
-        let languageCodes = override.isEmpty ? configuration.languageHints : override
-        if !languageCodes.isEmpty {
-            queryItems.append(URLQueryItem(name: "language_codes", value: try connection.encodeMessage(languageCodes)))
-        }
-        if !configuration.keyterms.isEmpty {
-            queryItems.append(URLQueryItem(name: "keyterms_prompt", value: try connection.encodeMessage(configuration.keyterms)))
-        }
-        if let prompt = configuration.prompt {
-            queryItems.append(URLQueryItem(name: "prompt", value: prompt))
+        for (name, values) in [("language_codes", configuration.languageHints), ("keyterms_prompt", configuration.keyterms)]
+        where !values.isEmpty {
+            queryItems.append(URLQueryItem(name: name, value: String(decoding: try JSONEncoder().encode(values), as: UTF8.self)))
         }
 
-        components.queryItems = queryItems
-        guard let url = components.url else {
-            throw AssemblyAIRealtimeSessionError.invalidURL
-        }
-
-        return try configuration.access.webSocketRequest(upstream: url)
-    }
-
-    func makeCommitMessage() throws -> String {
-        try connection.encodeMessage(AssemblyAIRealtimeAPI.forceEndpoint)
-    }
-
-    func makeTerminationMessage() throws -> String {
-        try connection.encodeMessage(AssemblyAIRealtimeAPI.terminate)
-    }
-}
-
-extension AssemblyAIRealtimeSession: RealtimeTranscriptionSession {
-    public nonisolated var sampleRate: Int { configuration.sampleRate }
-
-    public nonisolated var finalizationTimeout: Duration { .seconds(5) }
-
-    public func connectTranscription() async throws -> AsyncThrowingStream<RealtimeTranscriptionEvent, Error> {
-        try await connect().realtimeTranscriptionEvents(Self.transcriptionEvents(from:))
-    }
-
-    public func disconnect() async {
-        await disconnect(code: .normalClosure)
-    }
-
-    nonisolated static func transcriptionEvents(from event: AssemblyAIRealtimeEvent) -> [RealtimeTranscriptionEvent] {
-        switch event {
-        case .sessionStarted, .speechStarted, .partialTranscript:
-            []
-        case .committedTranscript(_, let text):
-            [.committedTranscript(text)]
-        case .sessionTerminated:
-            [.finalizationCompleted]
-        }
+        return try configuration.access.webSocketRequest(upstream: Self.endpoint.appending(queryItems: queryItems))
     }
 }

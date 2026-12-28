@@ -24,34 +24,8 @@ func distinctBaseLanguageCodes(from hints: [String]) -> [String] {
     }
 }
 
-extension AsyncThrowingStream where Element: Sendable, Failure == Error {
-    func realtimeTranscriptionEvents(
-        _ transform: @escaping @Sendable (Element) -> [RealtimeTranscriptionEvent]
-    ) -> AsyncThrowingStream<RealtimeTranscriptionEvent, Error> {
-        realtimeTranscriptionEvents(tracking: ()) { _, event in transform(event) }
-    }
-
-    func realtimeTranscriptionEvents<State: Sendable>(
-        tracking initialState: State,
-        _ transform: @escaping @Sendable (inout State, Element) throws -> [RealtimeTranscriptionEvent]
-    ) -> AsyncThrowingStream<RealtimeTranscriptionEvent, Error> {
-        AsyncThrowingStream<RealtimeTranscriptionEvent, Error> { continuation in
-            let relay = Task {
-                var state = initialState
-                do {
-                    for try await event in self {
-                        for transcriptionEvent in try transform(&state, event) {
-                            continuation.yield(transcriptionEvent)
-                        }
-                    }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { @Sendable _ in relay.cancel() }
-        }
-    }
+extension RealtimeTranscriptionSession {
+    public var finalizationTimeout: Duration { .seconds(5) }
 }
 
 public actor ProgressiveRealtimeTranscriptionSession: RealtimeTranscriptionSession {
@@ -68,23 +42,13 @@ public actor ProgressiveRealtimeTranscriptionSession: RealtimeTranscriptionSessi
             AsyncThrowingStream<RealtimeTranscriptionEvent, Error>.Continuation,
             finish: Task<Void, Never>?
         )
-        case disconnected(uploadedBytes: Int64?)
+        case disconnected
     }
 
     public init(provider: any ProgressiveTranscriptionProvider, request: ProgressiveTranscriptionRequest) {
         self.provider = provider
         self.request = request
         self.sampleRate = provider.progressiveSampleRate
-    }
-
-    public var uploadedBodyByteCount: Int64? {
-        get async {
-            switch state {
-            case .idle, .claimed: nil
-            case .connected(let upload, _, _): upload.uploadedBodyByteCount
-            case .disconnected(let bytes): bytes
-            }
-        }
     }
 
     public nonisolated var finalizationTimeout: Duration { .seconds(8) }
@@ -128,9 +92,9 @@ public actor ProgressiveRealtimeTranscriptionSession: RealtimeTranscriptionSessi
     public func disconnect() async {
         switch state {
         case .idle, .claimed:
-            state = .disconnected(uploadedBytes: nil)
+            state = .disconnected
         case .connected(let upload, let events, let finish):
-            state = .disconnected(uploadedBytes: upload.uploadedBodyByteCount)
+            state = .disconnected
             events.finish()
             finish?.cancel()
             await upload.cancel()

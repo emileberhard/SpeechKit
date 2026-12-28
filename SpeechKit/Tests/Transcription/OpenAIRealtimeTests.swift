@@ -3,118 +3,55 @@ import Testing
 @testable import SpeechKit
 
 struct OpenAIRealtimeTests {
-    @Test func buildsRealtimeWebSocketRequest() async throws {
-        let configuration = try OpenAIRealtimeSessionConfiguration(access: .testRouter())
-        let session = OpenAIRealtimeSession(
-            configuration: configuration
-        )
+    @Test func buildsRealtimeWebSocketRequest() throws {
+        let session = OpenAIRealtimeSession(configuration: try .init(access: .testRouter()))
 
-        let request = try await session.makeWebSocketRequest()
-        let url = try #require(request.url)
-        let components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
-        let items = Dictionary(uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        let request = try session.webSocketRequest()
 
-        #expect(url.scheme == "wss")
-        #expect(url.host == "router.test")
-        #expect(url.path == "/vendors/openai/v1/realtime")
-        #expect(items["intent"] == "transcription")
+        #expect(request.url?.absoluteString == "wss://router.test/vendors/openai/v1/realtime?intent=transcription")
         #expect(request.allHTTPHeaderFields == ["Authorization": "Bearer llmr_test"])
     }
 
-    @Test func buildsSessionUpdateMessage() async throws {
-        let configuration = try OpenAIRealtimeSessionConfiguration(
-            access: .testRouter(),
-            modelID: "gpt-4o-mini-transcribe",
-            customVocabulary: [" SpeechKit ", "Stockholm", ""],
-            sampleRate: 24_000,
-            turnDetection: .serverVAD()
-        )
-        let session = OpenAIRealtimeSession(configuration: configuration)
-
-        let message = try await session.makeSessionUpdateMessage(languageCode: "sv")
-        let object = try #require(try JSONSerialization.jsonObject(with: Data(message.utf8)) as? [String: Any])
-        let sessionObject = try #require(object["session"] as? [String: Any])
-        let audio = try #require(sessionObject["audio"] as? [String: Any])
-        let input = try #require(audio["input"] as? [String: Any])
+    @Test func configuresRealtimeWhisperForHigherAccuracy() throws {
+        let input = try audioInput(.init(
+            access: .testRouter(), languageHints: ["sv"], transcriptionDelay: .high, noiseReduction: .nearField
+        ))
         let format = try #require(input["format"] as? [String: Any])
         let transcription = try #require(input["transcription"] as? [String: Any])
-        let turnDetection = try #require(input["turn_detection"] as? [String: Any])
 
-        #expect(object["type"] as? String == "session.update")
-        #expect(sessionObject["type"] as? String == "transcription")
         #expect(format["type"] as? String == "audio/pcm")
         #expect(format["rate"] as? Int == 24_000)
-        #expect(transcription["model"] as? String == "gpt-4o-mini-transcribe")
-        #expect(transcription["language"] as? String == "sv")
-        #expect(transcription["prompt"] as? String == "# Dictionary / Common Words\n- SpeechKit\n- Stockholm")
-        #expect(turnDetection["type"] as? String == "server_vad")
-    }
-
-    @Test func configuresRealtimeWhisperForHigherAccuracy() async throws {
-        let configuration = try OpenAIRealtimeSessionConfiguration(
-            access: .testRouter(),
-            transcriptionDelay: .high,
-            noiseReduction: .nearField
-        )
-        let session = OpenAIRealtimeSession(configuration: configuration)
-
-        let message = try await session.makeSessionUpdateMessage(languageCode: "sv")
-        let object = try #require(try JSONSerialization.jsonObject(with: Data(message.utf8)) as? [String: Any])
-        let sessionObject = try #require(object["session"] as? [String: Any])
-        let audio = try #require(sessionObject["audio"] as? [String: Any])
-        let input = try #require(audio["input"] as? [String: Any])
-        let transcription = try #require(input["transcription"] as? [String: Any])
-        let noiseReduction = try #require(input["noise_reduction"] as? [String: Any])
-
         #expect(transcription["model"] as? String == "gpt-realtime-whisper")
+        #expect(transcription["language"] as? String == "sv")
         #expect(transcription["delay"] as? String == "high")
-        #expect(noiseReduction["type"] as? String == "near_field")
+        #expect((input["noise_reduction"] as? [String: Any])?["type"] as? String == "near_field")
         #expect(input["turn_detection"] is NSNull)
     }
 
-    @Test func configuresConservativeSemanticVAD() async throws {
-        let configuration = try OpenAIRealtimeSessionConfiguration(
-            access: .testRouter(),
-            modelID: "gpt-4o-mini-transcribe",
-            turnDetection: .semanticVAD(eagerness: .low),
-            noiseReduction: .farField
-        )
-        let session = OpenAIRealtimeSession(configuration: configuration)
-
-        let message = try await session.makeSessionUpdateMessage(languageCode: "sv")
-        let object = try #require(try JSONSerialization.jsonObject(with: Data(message.utf8)) as? [String: Any])
-        let sessionObject = try #require(object["session"] as? [String: Any])
-        let audio = try #require(sessionObject["audio"] as? [String: Any])
-        let input = try #require(audio["input"] as? [String: Any])
+    @Test func configuresConservativeSemanticVADAndTheDictionary() throws {
+        let input = try audioInput(.init(
+            access: .testRouter(), modelID: "gpt-4o-mini-transcribe",
+            customVocabulary: [" SpeechKit ", "Stockholm", ""], turnDetection: .semanticVAD(eagerness: .low)
+        ))
         let transcription = try #require(input["transcription"] as? [String: Any])
         let turnDetection = try #require(input["turn_detection"] as? [String: Any])
-        let noiseReduction = try #require(input["noise_reduction"] as? [String: Any])
 
+        #expect(transcription["prompt"] as? String == "# Dictionary / Common Words\n- SpeechKit\n- Stockholm")
         #expect(transcription["delay"] == nil)
+        #expect(input["noise_reduction"] == nil)
         #expect(turnDetection["type"] as? String == "semantic_vad")
         #expect(turnDetection["eagerness"] as? String == "low")
-        #expect(noiseReduction["type"] as? String == "far_field")
     }
 
-    @Test func rejectsTurnDetectionForRealtimeWhisper() throws {
+    @Test func rejectsOptionsTheModelDoesNotSupport() throws {
         let access = try SpeechProviderAccess.testRouter()
         #expect(throws: SpeechKitError.self) {
             try OpenAIRealtimeSessionConfiguration(
-                access: access,
-                modelID: "gpt-realtime-whisper",
-                turnDetection: .semanticVAD(eagerness: .low)
+                access: access, modelID: "gpt-realtime-whisper", turnDetection: .semanticVAD(eagerness: .low)
             )
         }
-    }
-
-    @Test func rejectsTranscriptionDelayForOtherModels() throws {
-        let access = try SpeechProviderAccess.testRouter()
         #expect(throws: SpeechKitError.self) {
-            try OpenAIRealtimeSessionConfiguration(
-                access: access,
-                modelID: "gpt-4o-transcribe",
-                transcriptionDelay: .high
-            )
+            try OpenAIRealtimeSessionConfiguration(access: access, modelID: "gpt-4o-transcribe", transcriptionDelay: .high)
         }
     }
 
@@ -123,8 +60,7 @@ struct OpenAIRealtimeTests {
             + (0..<200).map { "ProjectTerm\($0)" }
         let configuration = try OpenAIRealtimeSessionConfiguration(access: .testRouter(),
             modelID: "gpt-4o-transcribe", customVocabulary: vocabulary, languageHints: ["en", "sv"])
-        let payload = OpenAIRealtimeAPI.sessionUpdatePayload(configuration: configuration, languageCode: nil)
-        let prompt = try #require(payload.session.audio.input.transcription.prompt)
+        let prompt = try #require(configuration.transcriptionPrompt)
         #expect(prompt.unicodeScalars.count <= 1_024)
         #expect(prompt.hasPrefix("# Expected Languages\nen, sv\n\n# Dictionary / Common Words\n- OpenAI\n- Stockholm"))
         #expect(!prompt.contains(String(repeating: "x", count: 1_025)))
@@ -135,92 +71,107 @@ struct OpenAIRealtimeTests {
         #expect(configuration.customVocabulary == vocabulary)
     }
 
-    @Test func decodesTranscriptionDelta() throws {
-        let json = """
-        {
-          "type": "conversation.item.input_audio_transcription.delta",
-          "item_id": "item_123",
-          "content_index": 0,
-          "delta": "Hej"
-        }
-        """
+    @Test(arguments: [
+        ("gpt-4o-mini-transcribe", ["en", "sv"], nil, "# Expected Languages\nen, sv"),
+        ("gpt-4o-mini-transcribe", ["sv"], "sv", nil),
+        ("whisper-1", ["en", "sv"], nil, nil),
+        ("gpt-realtime-whisper", ["en", "sv"], nil, nil),
+    ] as [(String, [String], String?, String?)])
+    func pinsOneLanguageAndPromptsSeveral(modelID: String, hints: [String], language: String?, prompt: String?) throws {
+        let input = try audioInput(.init(access: .testRouter(), modelID: modelID, languageHints: hints))
+        let transcription = try #require(input["transcription"] as? [String: Any])
 
-        let event = try OpenAIRealtimeAPI.decodeEvent(from: Data(json.utf8))
-        guard case .partialTranscript(let itemID, let delta) = event else {
-            Issue.record("Expected partial transcript")
-            return
-        }
-
-        #expect(itemID == "item_123")
-        #expect(delta == "Hej")
+        #expect(transcription["language"] as? String == language)
+        #expect(transcription["prompt"] as? String == prompt)
     }
 
-    @Test func decodesCompletedTranscript() throws {
-        let json = """
-        {
-          "type": "conversation.item.input_audio_transcription.completed",
-          "item_id": "item_123",
-          "content_index": 0,
-          "transcript": "Hej Stockholm."
-        }
-        """
-
-        let event = try OpenAIRealtimeAPI.decodeEvent(from: Data(json.utf8))
-        guard case .committedTranscript(let itemID, let transcript) = event else {
-            Issue.record("Expected committed transcript")
-            return
-        }
-
-        #expect(itemID == "item_123")
-        #expect(transcript == "Hej Stockholm.")
+    @Test func becomesReadyOnceTheSessionIsConfigured() throws {
+        var decoder = OpenAIRealtimeDecoder()
+        #expect(try decoder.decode(json: #"{"type":"session.created","session":{"id":"s"}}"#).isEmpty)
+        #expect(try decoder.decode(json: #"{"type":"session.updated","session":{"id":"s"}}"#) == [.ready])
     }
 
-    @Test func ignoresUnrelatedEvents() throws {
-        let json = """
-        {
-          "type": "conversation.item.created",
-          "item": {"id": "item_123"}
+    @Test func finalizesOnlyTheExplicitCommitInItemOrder() throws {
+        var decoder = OpenAIRealtimeDecoder()
+        for message in [started("a"), stopped("a"), committed("a"), started("b"), delta("b"), committed("b")] {
+            #expect(try decoder.decode(json: message).isEmpty)
         }
-        """
 
-        let event = try OpenAIRealtimeAPI.decodeEvent(from: Data(json.utf8))
-        #expect(event == nil)
+        #expect(try decoder.decode(json: completed("b", "second")).isEmpty)
+        #expect(try decoder.decode(json: completed("a", "first")) == .finalized("first", "second"))
     }
 
-    @Test func decodesVoiceActivityAndCommits() throws {
-        let events = try [
-            #"{"type":"input_audio_buffer.speech_started","audio_start_ms":0,"item_id":"item_1"}"#,
-            #"{"type":"input_audio_buffer.speech_stopped","audio_end_ms":900,"item_id":"item_1"}"#,
-            #"{"type":"input_audio_buffer.committed","previous_item_id":null,"item_id":"item_1"}"#,
-        ].map { try OpenAIRealtimeAPI.decodeEvent(from: Data($0.utf8)) }
+    @Test func waitsForEveryItemPendingAtTheStop() throws {
+        var decoder = OpenAIRealtimeDecoder()
+        for message in [stopped("a"), committed("a"), committed("b")] { _ = try decoder.decode(json: message) }
 
-        guard case .speechStarted("item_1")? = events[0],
-              case .speechStopped("item_1")? = events[1],
-              case .audioCommitted("item_1")? = events[2] else {
-            Issue.record("Unexpected events: \(events)")
-            return
+        #expect(try decoder.decode(json: completed("a", "first")) == .committed("first"))
+        #expect(try decoder.decode(json: completed("b", "")) == .finalized(""))
+    }
+
+    @Test func voiceActivityCommitsNeverFinalize() throws {
+        var decoder = OpenAIRealtimeDecoder()
+        for message in [stopped("a"), committed("a")] { _ = try decoder.decode(json: message) }
+
+        #expect(try decoder.decode(json: completed("a", "vad")) == .committed("vad"))
+    }
+
+    @Test func emptyCommitAfterVoiceActivityFinalizesOnceEarlierItemsComplete() throws {
+        var decoder = OpenAIRealtimeDecoder()
+        for message in [started("a"), stopped("a"), committed("a")] { _ = try decoder.decode(json: message) }
+
+        #expect(try decoder.decode(json: rejectedCommit()).isEmpty)
+        #expect(try decoder.decode(json: completed("a", "all of it")) == .finalized("all of it"))
+    }
+
+    @Test func rejectedCommitDuringSpeechFails() throws {
+        var decoder = OpenAIRealtimeDecoder()
+        _ = try decoder.decode(json: started("a"))
+
+        #expect(throws: RealtimeSessionError.server(message: "OpenAI realtime error: buffer empty invalid_request_error")) {
+            try decoder.decode(json: rejectedCommit())
         }
     }
 
-    @Test func commitErrorsBecomeRejectedCommitsAndOtherErrorsThrow() throws {
-        let data = try JSONEncoder().encode(OpenAIRealtimeAPI.CommitAudioPayload())
-        let commit = try #require(JSONSerialization.jsonObject(with: data) as? [String: String])
-        #expect(commit["type"] == "input_audio_buffer.commit")
-        let id = try #require(commit["event_id"])
-        try #require(!id.isEmpty)
-        let rejected = #"{"type":"error","error":{"type":"invalid_request_error","message":"buffer empty","event_id":"\#(id)"}}"#
-        guard case .commitRejected? = try OpenAIRealtimeAPI.decodeEvent(from: Data(rejected.utf8)) else {
-            Issue.record("Expected a rejected commit")
-            return
+    @Test func otherErrorsFail() {
+        var decoder = OpenAIRealtimeDecoder()
+        #expect(throws: RealtimeSessionError.server(message: "OpenAI realtime error: boom server_error")) {
+            try decoder.decode(json: #"{"type":"error","error":{"type":"server_error","message":"boom","event_id":"other"}}"#)
         }
-        let other = #"{"type":"error","error":{"type":"server_error","message":"boom","event_id":"other"}}"#
-        let error = try #require(throws: OpenAIRealtimeSessionError.self) { try OpenAIRealtimeAPI.decodeEvent(from: Data(other.utf8)) }
-        guard case .server(let message) = error else {
-            Issue.record("Expected an unrelated server failure, got \(error)")
-            return
-        }
-        #expect(message.contains("boom"))
     }
 
+    private func audioInput(_ configuration: OpenAIRealtimeSessionConfiguration) throws -> [String: Any] {
+        let update = try jsonObject(OpenAIRealtimeAPI.SessionUpdate(configuration: configuration))
+        #expect(update["type"] as? String == "session.update")
+        let session = try #require(update["session"] as? [String: Any])
+        #expect(session["type"] as? String == "transcription")
+        return try #require((session["audio"] as? [String: Any])?["input"] as? [String: Any])
+    }
 
+    private func started(_ item: String) -> String {
+        #"{"type":"input_audio_buffer.speech_started","audio_start_ms":0,"item_id":"\#(item)"}"#
+    }
+
+    private func stopped(_ item: String) -> String {
+        #"{"type":"input_audio_buffer.speech_stopped","audio_end_ms":900,"item_id":"\#(item)"}"#
+    }
+
+    private func committed(_ item: String) -> String {
+        #"{"type":"input_audio_buffer.committed","previous_item_id":null,"item_id":"\#(item)"}"#
+    }
+
+    private func delta(_ item: String) -> String {
+        #"{"type":"conversation.item.input_audio_transcription.delta","item_id":"\#(item)","content_index":0,"delta":"Hej"}"#
+    }
+
+    private func completed(_ item: String, _ text: String) -> String {
+        #"{"type":"conversation.item.input_audio_transcription.completed","item_id":"\#(item)","content_index":0,"transcript":"\#(text)"}"#
+    }
+
+    private func rejectedCommit() throws -> String {
+        let commit = try jsonObject(OpenAIRealtimeAPI.CommitAudio())
+        #expect(commit["type"] as? String == "input_audio_buffer.commit")
+        let id = try #require(commit["event_id"] as? String)
+        return #"{"type":"error","error":{"type":"invalid_request_error","message":"buffer empty","event_id":"\#(id)"}}"#
+    }
 }
