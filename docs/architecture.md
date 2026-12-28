@@ -94,7 +94,7 @@ current consumers already use for their own code. Nonisolated async APIs run
 on the caller's actor, so callers keep non-Sendable state without crossing an
 isolation boundary and avoid a hop for request setup and waiting. Work that
 grows with a payload stays off that actor through `@concurrent`: multipart and
-base64 request bodies, cleanup images, recording and capture files, and archive
+request bodies, recording and capture files, and archive
 chunk reads. Keeping the old default would hop on every call; marking every
 function `@concurrent`, as the migration fix-its do, would keep the hop without
 documenting which work needs it.

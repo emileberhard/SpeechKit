@@ -8,7 +8,6 @@ Transcription supports pluggable batch and realtime providers:
 - Azure Speech / MAI-Transcribe-2.5 and 2 (batch and progressive upload)
 - AssemblyAI Universal-3.5 Pro async and v3 realtime streaming
 - ElevenLabs Scribe v2 (batch)
-- Gemini audio transcription (generateContent inline audio)
 - Gemini 3.5 Transcribe (Interactions + Files APIs)
 - Gemini 3.5 Transcribe Live
 - ElevenLabs Scribe v2 Realtime session API
@@ -241,13 +240,10 @@ relay's request-body cap, to `DictationRecording.transcriptionAudio(maximumByteC
 | `OpenAITranscriptionProvider` | 25 MB ([docs](https://developers.openai.com/api/docs/guides/speech-to-text)) | multipart |
 | `ElevenLabsTranscriptionProvider` | 3 GB ([docs](https://elevenlabs.io/docs/capabilities/speech-to-text)) | multipart |
 | `AssemblyAITranscriptionProvider` | 2.2 GB local upload ([docs](https://www.assemblyai.com/docs/faq/are-there-any-limits-on-file-size-or-file-duration-for-files-submitted-to-the-api)) | raw upload |
-| `GeminiTranscriptionProvider` (inline) | 14.25 MB of audio ([docs](https://ai.google.dev/gemini-api/docs/audio)) | base64 JSON |
 | `GeminiTranscribeProvider` (Files API) | 2 GB ([docs](https://ai.google.dev/gemini-api/docs/files)) | raw upload |
 | `AzureSpeechTranscriptionProvider` | 250 MB, under 2 hours ([docs](https://learn.microsoft.com/en-us/rest/api/speechtotext/transcriptions/transcribe)) | multipart |
 
-Gemini's inline request is capped at 20 MB including the prompt, and base64
-grows audio by a third, so the limit keeps 1 MB for the prompt. The limits are
-byte counts only: provider duration limits (Azure's 2 hours, OpenAI's per-model
+The limits are byte counts only: provider duration limits (Azure's 2 hours, OpenAI's per-model
 limits) still apply, and Azure accepts only WAV, MP3 and FLAC, so an AAC export
 does not suit it.
 
@@ -691,7 +687,6 @@ do {
 - `AssemblyAIProviderConfiguration(access:pollInterval:speechModels:)`
 - `AssemblyAIRealtimeSessionConfiguration(access:modelID:keyterms:languageHints:prompt:mode:)`
 - `ElevenLabsProviderConfiguration(access:)`
-- `GeminiProviderConfiguration(access:model:)`
 - `GeminiTranscribeProviderConfiguration(access:modelID:mode:)`
 - `GeminiRealtimeSessionConfiguration(access:modelID:customVocabulary:languageHints:mode:)`
 - `ElevenLabsRealtimeSessionConfiguration(access:..., keyterms:languageHints:)`

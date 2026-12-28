@@ -219,9 +219,7 @@ extension ProviderHTTPTests {
     func providersUseTheirAccessTransportAndShareItsSessions(router: Bool) async throws {
         respond { request, _ in
             let body: String
-            if request.url?.path.hasSuffix(":generateContent") == true {
-                body = #"{"candidates":[{"content":{"parts":[{"text":"Hej Stockholm."}]}}]}"#
-            } else if request.url?.path.hasSuffix(":transcribe") == true {
+            if request.url?.path.hasSuffix(":transcribe") == true {
                 body = #"{"combinedPhrases":[{"text":"Hej Stockholm."}]}"#
             } else {
                 body = #"{"text":"Hej Stockholm."}"#
@@ -233,21 +231,18 @@ extension ProviderHTTPTests {
         }
 
         let openAI = OpenAITranscriptionProvider(configuration: try .init(access: access("openai"), model: "gpt-4o-transcribe"))
-        let gemini = GeminiTranscriptionProvider(configuration: try .init(access: access("gemini")))
         #expect(try await openAI.transcribe(Self.transcriptionRequest(fileExtension: "m4a")).text == "Hej Stockholm.")
-        #expect(try await gemini.transcribe(Self.transcriptionRequest(fileExtension: "wav")).text == "Hej Stockholm.")
 
         let azureAccess = try access("azure")
         let azure = AzureSpeechTranscriptionProvider(configuration: try .init(access: azureAccess))
         #expect(try await azure.transcribe(Self.transcriptionRequest(fileExtension: "wav")).text == "Hej Stockholm.")
         #expect(try azureAccess.azureSpeechRelay().transport === transport)
-        try #require(requests.count == 3)
+        try #require(requests.count == 2)
         if router {
             #expect(requests.allSatisfy { $0.url?.host == "router.test" })
         } else {
             #expect(requests.map(\.url?.absoluteString) == [
                 "https://gateway.test:8787/speech/openai/v1/audio/transcriptions",
-                "https://gateway.test:8787/speech/gemini/v1beta/models/gemini-3.5-flash:generateContent",
                 "https://gateway.test:8787/speech/azure/speechtotext/transcriptions:transcribe?api-version=2025-10-15",
             ])
             for request in requests {
@@ -260,22 +255,6 @@ extension ProviderHTTPTests {
         #expect(SpeechKitURLSessionFactory.batchSession(for: relay).configuration.waitsForConnectivity == false)
         #expect(SpeechKitURLSessionFactory.batchSession(for: relay) === SpeechKitURLSessionFactory.batchSession(for: relay))
         #expect(SpeechKitURLSessionFactory.realtimeSession(for: relay) !== SpeechKitURLSessionFactory.batchSession(for: relay))
-    }
-
-    @Test(arguments: [
-        #"{"candidates":[{"content":{"parts":[{"text":"Hej"}]},"finishReason":"MAX_TOKENS"}]}"#,
-        #"{"candidates":[{"finishReason":"SAFETY"}]}"#,
-        #"{"promptFeedback":{"blockReason":"OTHER"}}"#,
-    ])
-    func geminiRepliesThatStoppedEarlyAreFailures(reply: String) async throws {
-        respond { request, _ in Self.response(for: request, body: Data(reply.utf8)) }
-        let gemini = GeminiTranscriptionProvider(configuration: try .init(access: relayAccess("gemini")))
-        let request = try Self.transcriptionRequest(fileExtension: "wav")
-        let error = try await #require(throws: SpeechKitError.self) { try await gemini.transcribe(request) }
-        guard case .providerFailure = error else {
-            Issue.record("Expected an incomplete reply, got \(error)")
-            return
-        }
     }
 
     @Test func relayMarkedHTTPRejectionsBecomeTypedRelayErrors() async throws {
