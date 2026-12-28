@@ -32,7 +32,8 @@ it loads it in a `@concurrent` task, so the actor keeps serving cheap calls such
 as `profileState()`, `makePlan` and `beginCapture` meanwhile. Later calls
 re-read only captures that store operations changed, marked once each operation
 finishes because publication suspends between uploads; unsealed captures, whose
-writer owns `capture.json`; and folders whose last read failed. Immutable record
+writer owns `capture.json`; and folders whose last read failed. A change another
+process makes to a settled capture is therefore seen only by a new store. Immutable record
 names and durable acknowledgements determine pending payloads before originals
 or results are opened, and publication re-reads each pending manifest before
 uploading it. Unpublished originals still undergo full hash validation; hashing,
@@ -101,13 +102,14 @@ documenting which work needs it.
 
 ## Build and release ownership
 
-The public package remains SwiftPM-only. Both products require Apple frameworks,
+The public package remains SwiftPM-only. Its products require Apple frameworks,
 so hosted macOS tests and a generic iOS Release build cover the supported
 platforms; a Linux lane would require a product change. `DictationLibrary`'s
-generated Xcode scheme includes its `SpeechKit` dependency, so one unsigned iOS
-build covers both products without maintaining another project. The package has
-no external dependencies or lockfile. `.xcode-version` pins CI to Xcode 27.1;
-local commands use the developer's selected toolchain.
+generated Xcode scheme includes its `SpeechKit` dependency, so unsigned iOS
+builds of it and of `SpeakerRecognition` cover all three products without
+maintaining another project. The package has no external dependencies or
+lockfile. `.xcode-version` pins the Xcode for CI and `just`. Every push to
+`main` finishes its CI, because a release tag may name any pushed commit.
 
 CI owns all compilation and offline tests. Tag admission validates a plain,
 annotated, newest SemVer on the default branch, then waits for that commit's
@@ -402,6 +404,8 @@ only restarting the app started a new one; the text kept arriving because it is
 sent beside the pass. `BoundedCloud` now ends any CloudKit call after 90 s per
 request plus one second per 16 KiB (about ten minutes for a full chunk), even if
 the call ignores cancellation, and the timeout is an ordinary retryable failure.
+`CloudKitLibraryCloud.bounded` is the only way to create a client, so no call can
+skip the deadline.
 A capture that stopped a pass goes last in the next one, a cancelled pass
 schedules a retry, and text that fails beside a running pass is tried again by
 it.

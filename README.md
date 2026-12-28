@@ -7,15 +7,15 @@ The optional `SpeakerRecognition` product adds device-local speaker recognition.
 
 ## Install
 
-Requires Swift 6.4, iOS 26 or macOS 26. Add this Swift package:
+Requires Swift 6.4, iOS 26 or macOS 26. Add this Swift package, pinned to the
+[latest release](https://github.com/emileberhard/SpeechKit/releases/latest):
 
 ```swift
-.package(url: "https://github.com/emileberhard/SpeechKit.git", exact: "0.15.0")
+.package(url: "https://github.com/emileberhard/SpeechKit.git", exact: "<version>")
 ```
 
 Link `SpeechKit`, `DictationLibrary` for its archive, and `SpeakerRecognition`
-for its on-device model and voice filtering. The recognition product is new in
-the next release; use its integration revision until that release is tagged.
+for its on-device model and voice filtering.
 The package has no external package dependencies.
 
 ## Use
@@ -56,13 +56,9 @@ just build-ios
 just test
 ```
 
-The commands use your selected Xcode. Hosted CI selects the version in
-`.xcode-version`, runs the offline tests on macOS and builds all products for
-iOS. Direct SwiftPM commands work too:
-
-```bash
-swift test --jobs 4
-```
+`just` and hosted CI both build with the Xcode in `.xcode-version`; set
+`DEVELOPER_DIR` to that version if it is installed outside `/Applications`. CI
+runs the offline tests on macOS and builds all products for iOS.
 
 An annotated `MAJOR.MINOR.PATCH` tag on `main`, higher than all previous
 version tags, waits for push CI to pass on the same commit, then publishes a

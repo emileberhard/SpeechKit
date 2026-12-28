@@ -191,18 +191,6 @@ The relay contract:
   `SpeechKitError.webSocketClosed(code:reason:)`, and HTTP failures as
   `SpeechKitError.httpFailure`.
 
-## Install
-
-### Swift Package Manager
-
-```swift
-.package(url: "https://github.com/emileberhard/SpeechKit.git", exact: "0.14.0")
-```
-
-### Tuist project usage
-
-Add `SpeechKit` as an SPM dependency in your app's `Package.swift` or Tuist dependency graph.
-
 ## Quick Start
 
 ```swift
@@ -486,6 +474,8 @@ ENCRYPTED STRING) and `DictationOriginalChunk` (the same plus `asset` ASSET).
 `DictationLibrarySchema.schemaBootstrapRecords(assetDirectory:)` produces
 synthetic records for Development bootstrapping. Reading the dictionary queries
 `VocabularyEntry`, which needs its `recordName` index queryable in Production.
+The 8 MiB original chunk size is part of format version 1; changing it requires
+a wire-format migration.
 
 Tests: `swift test --filter DictationLibraryTests` (offline, with a fake CloudKit
 server that applies `desiredKeys`). CloudKit behavior itself needs a signed app.
@@ -768,21 +758,6 @@ For a conventional provider with no generation controls, use
 to `SpeechSynthesisGenerationOptions`; dictionaries and runtime casts are not
 part of the public API.
 
-## Provider Configs
-
-- `OpenAIProviderConfiguration(access:model:)`
-- `AzureSpeechProviderConfiguration(access:model:apiVersion:modelOptions:)`
-- `AssemblyAIProviderConfiguration(access:pollInterval:speechModels:)`
-- `AssemblyAIRealtimeSessionConfiguration(access:modelID:keyterms:languageHints:prompt:mode:)`
-- `ElevenLabsProviderConfiguration(access:)`
-- `GeminiProviderConfiguration(access:model:)`
-- `GeminiTranscribeProviderConfiguration(access:modelID:mode:)`
-- `GeminiRealtimeSessionConfiguration(access:modelID:customVocabulary:languageHints:mode:)`
-- `ElevenLabsRealtimeSessionConfiguration(access:..., keyterms:languageHints:)`
-- `OpenAIRealtimeSessionConfiguration(access:modelID:customVocabulary:languageHints:)`
-- `GeminiSpeechSynthesisConfiguration(access:retryCount:transport:)`
-- `GeminiSpeechSynthesisOptions(model:voice:instructions:)`
-
 ## Provider-Neutral Realtime Sessions
 
 Every realtime session, plus Azure's progressive upload through
@@ -942,10 +917,6 @@ dictionary as transcription prompt context for realtime transcription models
 that support prompts, while ElevenLabs sends compatible terms through the
 realtime `keyterms` query parameter.
 
-## Notes
-
-- Strict boundary validation is applied in initializers and request objects.
-
 ## Integration Tests
 
 These tests hit paid external APIs and are opt-in.
@@ -989,8 +960,6 @@ For a relay with a self-signed certificate, `SPEECHKIT_RELAY_CERT_SHA256` is
 the hex SHA-256 of its leaf certificate; behind an HTTPS CONNECT proxy, also set
 `SPEECHKIT_RELAY_PROXY` (`host:port`), `SPEECHKIT_RELAY_PROXY_USER`,
 `SPEECHKIT_RELAY_PROXY_PASSWORD` and `SPEECHKIT_RELAY_PROXY_CERT_SHA256`.
-
-The 8 MiB original chunk size is part of format version 1. Changing it requires a wire-format migration. Metadata fetch or dictionary validation failures remain visible and retain the previous token/cache; they never silently advance past potentially recoverable data.
 
 ## Benchmarks
 
