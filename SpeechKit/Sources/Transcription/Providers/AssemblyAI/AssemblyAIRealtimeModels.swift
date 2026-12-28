@@ -33,7 +33,7 @@ public struct AssemblyAIRealtimeSessionConfiguration: Sendable {
 
         self.access = access
         self.modelID = modelID
-        self.keyterms = try Self.validatedKeyterms(keyterms)
+        self.keyterms = try Self.keytermLimits.validated(keyterms)
         self.languageHints = distinctBaseLanguageCodes(from: languageHints)
         self.prompt = prompt?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         self.mode = mode
@@ -41,19 +41,10 @@ public struct AssemblyAIRealtimeSessionConfiguration: Sendable {
     }
 
     public static func compatibleKeyterms(from vocabulary: [String]) -> [String] {
-        Array(CustomVocabulary.normalized(vocabulary).filter { $0.count <= 50 }.prefix(100))
+        keytermLimits.compatible(from: vocabulary)
     }
 
-    private static func validatedKeyterms(_ keyterms: [String]) throws -> [String] {
-        let normalized = CustomVocabulary.normalized(keyterms)
-        guard normalized.count <= 100 else {
-            throw SpeechKitError.invalidConfiguration("AssemblyAI realtime keyterms exceed 100 items")
-        }
-        guard normalized.allSatisfy({ $0.count <= 50 }) else {
-            throw SpeechKitError.invalidConfiguration("AssemblyAI realtime keyterm exceeds 50 characters")
-        }
-        return normalized
-    }
+    private static let keytermLimits = RealtimeKeytermLimits(provider: "AssemblyAI", count: 100, characters: 50)
 }
 
 public struct AssemblyAIRealtimeSessionInfo: Sendable {

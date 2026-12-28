@@ -7,6 +7,7 @@ struct ElevenLabsRealtimeTests {
         let configuration = try ElevenLabsRealtimeSessionConfiguration(
             access: .testRouter(),
             keyterms: [" SpeechKit ", "Stockholm", ""],
+            sampleRate: 24_000,
             commitStrategy: .vad
         )
         let session = ElevenLabsRealtimeSession(
@@ -22,7 +23,7 @@ struct ElevenLabsRealtimeTests {
 
         #expect(url.scheme == "wss")
         #expect(items["model_id"] == "scribe_v2_realtime")
-        #expect(items["audio_format"] == "pcm_16000")
+        #expect(items["audio_format"] == "pcm_24000")
         #expect(items["commit_strategy"] == "vad")
         #expect(items["include_timestamps"] == "true")
         #expect(items["language_code"] == "sv")

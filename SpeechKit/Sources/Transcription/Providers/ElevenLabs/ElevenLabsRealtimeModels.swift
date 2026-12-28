@@ -55,7 +55,7 @@ public struct ElevenLabsRealtimeSessionConfiguration: Sendable {
         guard minSilenceDurationMilliseconds >= 0 else {
             throw SpeechKitError.invalidConfiguration("ElevenLabs realtime min silence duration must be >= 0")
         }
-        let validatedKeyterms = try Self.validatedKeyterms(keyterms)
+        let validatedKeyterms = try Self.keytermLimits.validated(keyterms)
 
         self.access = access
         self.modelID = modelID
@@ -72,24 +72,10 @@ public struct ElevenLabsRealtimeSessionConfiguration: Sendable {
     }
 
     public static func compatibleKeyterms(from vocabulary: [String]) -> [String] {
-        Array(CustomVocabulary.normalized(vocabulary).filter { $0.count <= 20 }.prefix(50))
+        keytermLimits.compatible(from: vocabulary)
     }
 
-    private static func validatedKeyterms(_ keyterms: [String]) throws -> [String] {
-        let normalized = CustomVocabulary.normalized(keyterms)
-
-        guard normalized.count <= 50 else {
-            throw SpeechKitError.invalidConfiguration("ElevenLabs realtime keyterms exceed 50 items")
-        }
-
-        for term in normalized {
-            guard term.count <= 20 else {
-                throw SpeechKitError.invalidConfiguration("ElevenLabs realtime keyterm exceeds 20 characters")
-            }
-        }
-
-        return normalized
-    }
+    private static let keytermLimits = RealtimeKeytermLimits(provider: "ElevenLabs", count: 50, characters: 20)
 }
 
 struct ElevenLabsRealtimeLanguageConditioning: Equatable, Sendable {
@@ -253,7 +239,6 @@ extension ElevenLabsRealtimeSessionError: LocalizedError {
 }
 
 enum ElevenLabsRealtimeAPI {
-    static let audioFormat = "pcm_16000"
     static let previousTextRecommendedLimit = 50
 
     struct Envelope: Decodable {

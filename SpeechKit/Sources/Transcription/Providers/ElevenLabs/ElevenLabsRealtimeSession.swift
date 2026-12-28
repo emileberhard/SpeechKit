@@ -95,7 +95,7 @@ public actor ElevenLabsRealtimeSession {
         var queryItems = [
             URLQueryItem(name: "model_id", value: configuration.modelID),
             URLQueryItem(name: "include_timestamps", value: configuration.includeTimestamps ? "true" : "false"),
-            URLQueryItem(name: "audio_format", value: ElevenLabsRealtimeAPI.audioFormat),
+            URLQueryItem(name: "audio_format", value: "pcm_\(configuration.sampleRate)"),
             URLQueryItem(name: "commit_strategy", value: configuration.commitStrategy.rawValue),
             URLQueryItem(name: "vad_silence_threshold_secs", value: String(configuration.vadSilenceThresholdSeconds)),
             URLQueryItem(name: "vad_threshold", value: String(configuration.vadThreshold)),
