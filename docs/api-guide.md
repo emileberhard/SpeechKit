@@ -20,6 +20,23 @@ Uninstalling the app can remove its container; keep independent backups where re
 
 Both router and relay access carry the same optional session transport; omitting its server-trust hook keeps system trust evaluation.
 
+## Upgrading from 0.18
+
+The recording, profile and archive formats are unchanged. Keep your existing
+directories and CloudKit container.
+
+- For AssemblyAI and ElevenLabs streaming, use `RealtimeDictation` or
+  `connectTranscription()` on the provider session. Set language hints on the
+  configuration. Send PCM16 at the session's sample rate. The low-level
+  provider event streams and custom model and VAD tuning options are gone.
+- For Azure, choose `.maiTranscribe2` or `.maiTranscribe25`. Use
+  `transcribeSpeakers` for word timing. The progressive session no longer
+  exposes the uploaded byte counter.
+- Pass local terms to `makePlan(context:capabilities:dictionary:)` instead of
+  updating a cached profile with `updateDictionarySnapshot`.
+- Speech synthesis, playback and `DictationCleanup` were removed. If your app
+  depends on them, stay on 0.18.0 until you have a replacement.
+
 ## Azure Speech and progressive upload
 
 Azure Speech supports completed WAV/MP3/FLAC files through the existing
@@ -90,7 +107,7 @@ Azure's default, which masks profanity with asterisks. MAI-Transcribe-2.5 takes
 up to 10,000 dictionary terms and MAI-Transcribe-2 50, each at most 50
 characters; longer and excess terms are left out with a warning.
 
-The REST API version is `2025-10-15`. MAI-Transcribe-2 remains a preview
+The default REST API version is `2025-10-15`. MAI-Transcribe-2 remains a preview
 model. Progressive WAV uses the unknown-length convention verified against this
 API; future models and other endpoints need their own compatibility test.
 See [Microsoft's MAI documentation](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe).
@@ -120,7 +137,7 @@ sessions:
 
 | Provider request | Router route |
 | --- | --- |
-| `api.openai.com/v1/audio/transcriptions` | `/v1/audio/transcriptions` (the router picks OpenRouter or the OpenAI Platform) |
+| `api.openai.com/v1/audio/transcriptions` | `/v1/audio/transcriptions` |
 | Other `api.openai.com` paths, such as realtime | `/vendors/openai/...` |
 | `api.elevenlabs.io` | `/vendors/elevenlabs/...` |
 | `generativelanguage.googleapis.com` | `/vendors/google/...` |
@@ -128,7 +145,9 @@ sessions:
 | `streaming.assemblyai.com` | `/vendors/assemblyai-streaming/...` |
 | Azure Speech | `/vendors/azure-speech/...` |
 
-The router replaces the bearer token with the provider credential. Its own
+These paths describe the requests the client makes. Check which routes and
+models your server enables before choosing a provider. The router replaces
+the bearer token with the provider credential. Its own
 failures and the provider's surface as ordinary `SpeechKitError.httpFailure`,
 `.webSocketHandshakeFailed` or `.webSocketClosed`.
 
@@ -684,7 +703,7 @@ do {
 - `GeminiTranscribeProviderConfiguration(access:modelID:mode:)`
 - `GeminiRealtimeSessionConfiguration(access:modelID:customVocabulary:languageHints:mode:)`
 - `ElevenLabsRealtimeSessionConfiguration(access:keyterms:languageHints:sampleRate:includeTimestamps:commitStrategy:)`
-- `OpenAIRealtimeSessionConfiguration(access:modelID:customVocabulary:languageHints:turnDetection:transcriptionDelay:noiseReduction:)`
+- `OpenAIRealtimeSessionConfiguration(access:modelID:customVocabulary:languageHints:sampleRate:turnDetection:transcriptionDelay:noiseReduction:)`
 
 ## Provider-Neutral Realtime Sessions
 
@@ -726,7 +745,8 @@ and progressive upload emit it only for that commit, so automatic (VAD) commits
 arrive as `.committedTranscript` alone. OpenAI delivers segments in the order
 their items were committed, whatever order the provider completes them in, and
 a rejected commit after the VAD has already committed everything counts as an
-empty commit.
+empty commit. A failed transcription ends the stream with the provider's
+reason, even if the corresponding item never sends a completed transcript.
 
 ElevenLabs also finalizes automatic commits. Like `RealtimeDictation`, ignore
 finalizations until you request the final commit. A VAD commit that arrives

@@ -9,8 +9,9 @@ on an app remembering to free uploaded audio.
 
 Provider adapters encode each API and define the finalization contract.
 One WebSocket connection implementation owns readiness, transport failures and
-shutdown. Each connection starts with fresh transcript and commit state. An OpenAI transcription failure ends
-the stream even if a final commit is outstanding.
+shutdown. Each connection starts with fresh transcript and commit state.
+An OpenAI transcription failure ends the stream even if a final commit is
+outstanding.
 `SpeechProviderAccess` and the shared URLSession factory own authorization and
 transport customization. Audio processing takes values; lifecycle owners bound
 buffers and make cancellation and teardown explicit.
@@ -97,8 +98,8 @@ Every target builds with `NonisolatedNonsendingByDefault`, the semantics all
 current consumers already use for their own code. Nonisolated async APIs run
 on the caller's actor, so callers keep non-Sendable state without crossing an
 isolation boundary and avoid a hop for request setup and waiting. Work that
-grows with a payload stays off that actor through `@concurrent`: multipart
-bodies, recording and capture files, and archive chunk reads. Keeping the old
+grows with a payload stays off that actor through `@concurrent`: multipart and
+base64 request bodies, recording and capture files, and archive chunk reads. Keeping the old
 default would hop on every call; marking every function `@concurrent`, as the
 migration fix-its do, would keep the hop without documenting which work needs it.
 
