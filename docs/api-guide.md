@@ -444,8 +444,8 @@ unconfirmed; it is not encoded, so a decoded plan has none. `status().failures`
   `entries()` is `changes(since: nil).entries`, a full read. Both read their
   files on the concurrent pool, so a main-actor caller only awaits the delta;
   `original(for:)` downloads and SHA-256-verifies audio on demand;
-  `retainAllOriginals()` replicates everything within `capacityBytes` and reports
-  a shortfall; `addResult(_:session:)` (`async`) durably appends new versions to their frozen
+  `retainAllOriginals()` replicates everything within `capacityBytes`, up to
+  eight recordings at a time, and reports a shortfall; `addResult(_:session:)` (`async`) durably appends new versions to their frozen
   account partition, including late results after an account switch.
   `publishPendingResults(session:)` separately uploads that outbox.
   `reseedPublication(session:)` restores retained metadata, versions and audio

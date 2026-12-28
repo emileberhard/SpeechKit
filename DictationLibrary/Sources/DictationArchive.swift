@@ -130,6 +130,7 @@ public actor DictationArchive {
     private static let stagingOriginal = "original.caf.partial"
     static let manifestFormatVersion = 1
     static let projectionBatchSize = 200
+    private static let concurrentOriginals = 8
     private let files: LibraryFiles
     private let capacity: LibraryCapacity
     private let cloud: any LibraryCloud
@@ -495,6 +496,10 @@ public actor DictationArchive {
         return destination
     }
 
+    private func attemptOriginal(for id: UUID) async -> (UUID, Result<URL, any Error>) {
+        do { return (id, .success(try await original(for: id))) } catch { return (id, .failure(error)) }
+    }
+
     @discardableResult public func retainAllOriginals() async throws -> DictationReplicationReport {
         let partition = files.partition(try await verifiedAccount())
         let catalog = try await loadedCatalog(partition)
@@ -506,18 +511,22 @@ public actor DictationArchive {
         guard !missing.isEmpty else { return DictationReplicationReport(fetchedCount: 0, presentCount: present, failures: [:], capacityExceeded: false) }
         try beginMutation(partition)
         defer { endMutation(partition) }
-        for id in missing {
-            do {
-                _ = try await original(for: id)
-                fetched += 1
-            } catch DictationLibraryError.capacityExceeded {
-                exceeded = true
-                failures[id] = "capacity"
-                break
-            } catch DictationLibraryError.accountChanged {
-                throw DictationLibraryError.accountChanged
-            } catch {
-                failures[id] = String(describing: error)
+        try await withThrowingTaskGroup(of: (UUID, Result<URL, any Error>).self) { group in
+            for id in missing.prefix(Self.concurrentOriginals) { group.addTask { await self.attemptOriginal(for: id) } }
+            var waiting = missing.dropFirst(Self.concurrentOriginals)
+            for try await (id, result) in group {
+                do {
+                    _ = try result.get()
+                    fetched += 1
+                } catch DictationLibraryError.capacityExceeded {
+                    exceeded = true
+                    failures[id] = "capacity"
+                } catch DictationLibraryError.accountChanged {
+                    throw DictationLibraryError.accountChanged
+                } catch {
+                    failures[id] = String(describing: error)
+                }
+                if !exceeded, let next = waiting.popFirst() { group.addTask { await self.attemptOriginal(for: next) } }
             }
         }
         return DictationReplicationReport(fetchedCount: fetched, presentCount: present, failures: failures, capacityExceeded: exceeded)

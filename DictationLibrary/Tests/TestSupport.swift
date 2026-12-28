@@ -30,6 +30,8 @@ actor FakeCloud: LibraryCloud {
     private var heldNames: Set<String> = []
     private let held = AsyncStream<String>.makeStream()
     private var heldCreates: [String: CheckedContinuation<Void, Never>] = [:]
+    private var chunkFetchesHeldUntil = 0
+    private var heldChunkFetches: [CheckedContinuation<Void, Never>] = []
     let pageSize = 2
 
     init(account: String? = "account-a", profile: DictationProfile? = nil) {
@@ -158,8 +160,20 @@ actor FakeCloud: LibraryCloud {
         return projected
     }
 
+    func holdChunkFetches(untilConcurrent count: Int) { chunkFetchesHeldUntil = count }
+    func releaseChunkFetches() {
+        chunkFetchesHeldUntil = 0
+        for held in heldChunkFetches { held.resume() }
+        heldChunkFetches = []
+    }
+
     func originalChunk(_ id: CKRecord.ID) async throws -> Data {
         chunkFetches += 1
+        if heldChunkFetches.count + 1 < chunkFetchesHeldUntil {
+            await withCheckedContinuation { heldChunkFetches.append($0) }
+        } else {
+            releaseChunkFetches()
+        }
         guard var data = chunks[id.recordName] else { throw DictationLibraryError.invalidRecord(id.recordName) }
         if corruptChunks, !data.isEmpty { data[0] ^= 0xFF }
         return data
