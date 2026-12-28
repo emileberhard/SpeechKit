@@ -17,13 +17,12 @@ extension ProviderHTTPTests {
 
     @Test func detectsLanguageAmongExpectedLanguages() async throws {
         let json = try await submit(
-            configuration: .init(access: routerAccess(), pollInterval: .seconds(1), speechModels: ["universal-3-5-pro"]),
+            configuration: .init(access: routerAccess(), pollInterval: .seconds(1)),
             request: Self.transcriptionRequest(
                 fileExtension: "wav", languageHints: ["en", "sv"],
                 customVocabulary: [" Stockholm ", "", "one two three four five six seven", "Blåfluff Fantasi"]
             )
         )
-        #expect(json["speech_models"] as? [String] == ["universal-3-5-pro"])
         #expect(json["language_code"] == nil)
         #expect(json["language_detection"] as? Bool == true)
         let options = try #require(json["language_detection_options"] as? [String: Any])

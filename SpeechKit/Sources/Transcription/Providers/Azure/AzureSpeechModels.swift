@@ -1,36 +1,17 @@
 import Foundation
 
-public enum AzureSpeechModel: Sendable, Equatable {
-    case fast
-    case llmSpeech
-    case enhanced(String)
+public enum AzureSpeechModel: String, Encodable, Sendable {
+    case maiTranscribe25 = "MAI-Transcribe-2.5"
+    case maiTranscribe2 = "MAI-Transcribe-2"
 
-    public static let maiTranscribe25: Self = .enhanced("MAI-Transcribe-2.5")
-    public static let maiTranscribe2: Self = .enhanced("MAI-Transcribe-2")
-    public static let maiTranscribe15: Self = .enhanced("MAI-Transcribe-1.5")
+    static let maximumVocabularyTermCharacters = 50
 
     /// Observed on the live endpoints: MAI-2 returns HTTP 400 for 51+ context items; MAI-2.5 accepts 10,000.
-    public var maximumVocabularyTerms: Int? {
-        switch modelID?.lowercased() {
-        case "mai-transcribe-2": 50
-        case "mai-transcribe-2.5": 10_000
-        default: nil
+    var maximumVocabularyTerms: Int {
+        switch self {
+        case .maiTranscribe2: 50
+        case .maiTranscribe25: 10_000
         }
-    }
-
-    var maximumVocabularyTermCharacters: Int? {
-        switch modelID?.lowercased() {
-        case "mai-transcribe-2", "mai-transcribe-2.5": 50
-        default: nil
-        }
-    }
-
-    var supportsSpeakerAttribution: Bool {
-        self == .maiTranscribe2 || self == .maiTranscribe25
-    }
-
-    var modelID: String? {
-        if case .enhanced(let id) = self { id } else { nil }
     }
 }
 
@@ -40,18 +21,15 @@ public struct AzureSpeechModelOptions: Encodable, Sendable {
         case clean
     }
 
-    public enum Timestamps: String, Encodable, Sendable {
-        case none
-        case segment
+    enum Timestamps: String, Encodable {
         case word
     }
 
     public let transcribeStyle: TranscriptionStyle?
-    public let timestamps: Timestamps?
+    var timestamps: Timestamps?
 
-    public init(transcribeStyle: TranscriptionStyle? = nil, timestamps: Timestamps? = nil) {
+    public init(transcribeStyle: TranscriptionStyle? = nil) {
         self.transcribeStyle = transcribeStyle
-        self.timestamps = timestamps
     }
 }
 
@@ -65,29 +43,17 @@ public enum AzureSpeechProfanityFilter: String, Encodable, Sendable {
 public struct AzureSpeechProviderConfiguration: Sendable {
     public let access: SpeechProviderAccess
     public let model: AzureSpeechModel
-    public let apiVersion: String
     public let modelOptions: AzureSpeechModelOptions?
     public let profanityFilter: AzureSpeechProfanityFilter?
 
     public init(
         access: SpeechProviderAccess,
         model: AzureSpeechModel = .maiTranscribe2,
-        apiVersion: String = "2025-10-15",
         modelOptions: AzureSpeechModelOptions? = nil,
         profanityFilter: AzureSpeechProfanityFilter? = nil
-    ) throws {
-        if let modelID = model.modelID, modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            throw SpeechKitError.invalidConfiguration("Azure Speech model ID is empty")
-        }
-        guard !apiVersion.isEmpty else {
-            throw SpeechKitError.invalidConfiguration("Azure Speech API version is empty")
-        }
-        if modelOptions != nil, model.modelID == nil {
-            throw SpeechKitError.invalidConfiguration("Model options require an enhanced Azure Speech model")
-        }
+    ) {
         self.access = access
         self.model = model
-        self.apiVersion = apiVersion
         self.modelOptions = modelOptions
         self.profanityFilter = profanityFilter
     }
@@ -95,24 +61,23 @@ public struct AzureSpeechProviderConfiguration: Sendable {
 
 enum AzureSpeechAPI {
     static let transcribePath = "/speechtotext/transcriptions:transcribe"
+    static let version = "2025-10-15"
     static let sampleRate = 16_000
     static let maximumAudioBytes = 250_000_000 - 1
 
     struct Definition: Encodable {
         struct EnhancedMode: Encodable {
             let enabled = true
-            let model: String?
-            let task: String?
-            let prompt: [String]?
-            let modelOptions: AzureSpeechModelOptions?
+            let model: AzureSpeechModel
+            var modelOptions: AzureSpeechModelOptions?
         }
         struct PhraseList: Encodable { let phrases: [String] }
         struct Diarization: Encodable { let enabled = true }
 
-        let enhancedMode: EnhancedMode?
+        var enhancedMode: EnhancedMode
         let phraseList: PhraseList?
         let locales: [String]?
-        let diarization: Diarization?
+        var diarization: Diarization?
         let profanityFilterMode: AzureSpeechProfanityFilter?
     }
 
@@ -167,16 +132,13 @@ enum AzureSpeechAPI {
         configuration: AzureSpeechProviderConfiguration,
         request: ProgressiveTranscriptionRequest
     ) throws -> (Definition, warnings: [String]) {
-        guard configuration.model.supportsSpeakerAttribution else {
-            throw SpeechKitError.invalidConfiguration("Speaker-attributed transcription requires MAI-Transcribe-2 or 2.5")
-        }
         let (plain, warnings) = try definition(configuration: configuration, request: request)
-        return (Definition(
-            enhancedMode: .init(model: configuration.model.modelID, task: nil, prompt: nil,
-                                modelOptions: .init(transcribeStyle: configuration.modelOptions?.transcribeStyle, timestamps: .word)),
-            phraseList: plain.phraseList, locales: plain.locales, diarization: .init(),
-            profanityFilterMode: plain.profanityFilterMode
-        ), warnings)
+        var definition = plain
+        var modelOptions = configuration.modelOptions ?? .init()
+        modelOptions.timestamps = .word
+        definition.enhancedMode.modelOptions = modelOptions
+        definition.diarization = .init()
+        return (definition, warnings)
     }
 
     static func definition(
@@ -185,48 +147,28 @@ enum AzureSpeechAPI {
     ) throws -> (Definition, warnings: [String]) {
         let instructions = request.instructions?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let instructions, !instructions.isEmpty {
-            guard configuration.model == .llmSpeech else {
-                throw SpeechKitError.invalidRequest("This Azure Speech model does not support custom instructions")
-            }
-            guard instructions.count <= 20_000 else {
-                throw SpeechKitError.invalidRequest("Azure LLM Speech instructions exceed 20,000 characters")
-            }
-        }
-        let enhanced: Definition.EnhancedMode?
-        switch configuration.model {
-        case .fast:
-            enhanced = nil
-        case .llmSpeech:
-            enhanced = .init(
-                model: nil, task: "transcribe",
-                prompt: instructions.flatMap { $0.isEmpty ? nil : [$0] }, modelOptions: nil
-            )
-        case .enhanced(let model):
-            enhanced = .init(model: model, task: nil, prompt: nil, modelOptions: configuration.modelOptions)
+            throw SpeechKitError.invalidRequest("This Azure Speech model does not support custom instructions")
         }
         let hints = CustomVocabulary.normalized(request.languageHints)
-        let supportsMultipleHints = configuration.model == .fast
-        let ignoredHints = hints.count > 1 && !supportsMultipleHints
-        var warnings = ignoredHints
+        var warnings = hints.count > 1
             ? ["This Azure Speech model uses automatic language detection when multiple language hints are supplied."]
             : []
-        var phrases = CustomVocabulary.normalized(request.customVocabulary)
-        if let limit = configuration.model.maximumVocabularyTermCharacters {
-            let compatible = phrases.filter { $0.unicodeScalars.count <= limit }
-            if compatible.count != phrases.count {
-                warnings.append("This Azure Speech model accepts dictionary terms up to \(limit) characters; omitted \(phrases.count - compatible.count) longer terms. The supplied dictionary was not changed.")
-            }
-            phrases = compatible
+        let vocabulary = CustomVocabulary.normalized(request.customVocabulary)
+        let characterLimit = AzureSpeechModel.maximumVocabularyTermCharacters
+        var phrases = vocabulary.filter { $0.unicodeScalars.count <= characterLimit }
+        if phrases.count != vocabulary.count {
+            warnings.append("This Azure Speech model accepts dictionary terms up to \(characterLimit) characters; omitted \(vocabulary.count - phrases.count) longer terms. The supplied dictionary was not changed.")
         }
-        if let limit = configuration.model.maximumVocabularyTerms, phrases.count > limit {
-            warnings.append("This Azure Speech model accepts \(limit) dictionary terms; sent the first \(limit) of \(phrases.count). The supplied dictionary was not changed.")
-            phrases = Array(phrases.prefix(limit))
+        let termLimit = configuration.model.maximumVocabularyTerms
+        if phrases.count > termLimit {
+            warnings.append("This Azure Speech model accepts \(termLimit) dictionary terms; sent the first \(termLimit) of \(phrases.count). The supplied dictionary was not changed.")
+            phrases = Array(phrases.prefix(termLimit))
         }
         return (
             Definition(
-                enhancedMode: enhanced,
+                enhancedMode: .init(model: configuration.model, modelOptions: configuration.modelOptions),
                 phraseList: phrases.isEmpty ? nil : .init(phrases: phrases),
-                locales: hints.isEmpty || ignoredHints ? nil : hints,
+                locales: hints.count == 1 ? hints : nil,
                 diarization: nil,
                 profanityFilterMode: configuration.profanityFilter
             ),

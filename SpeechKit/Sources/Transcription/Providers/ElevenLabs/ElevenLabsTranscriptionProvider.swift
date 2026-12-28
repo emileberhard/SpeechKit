@@ -16,20 +16,12 @@ public final class ElevenLabsTranscriptionProvider: TranscriptionProvider {
     private let session: URLSession
     private let batchEndpoint = URL(string: "https://api.elevenlabs.io/v1/speech-to-text")!
 
-    public init(
-        configuration: ElevenLabsProviderConfiguration,
-        session: URLSession? = nil
-    ) {
+    public init(configuration: ElevenLabsProviderConfiguration) {
         self.configuration = configuration
-        self.session = session ?? SpeechKitURLSessionFactory.batchSession(for: configuration.access)
+        session = SpeechKitURLSessionFactory.batchSession(for: configuration.access)
     }
 
     @concurrent public func transcribe(_ request: TranscriptionRequest) async throws -> TranscriptionResult {
-        let text = try await transcribeBatch(request)
-        return TranscriptionResult(text: text, providerID: id)
-    }
-
-    private func transcribeBatch(_ request: TranscriptionRequest) async throws -> String {
         let boundary = UUID().uuidString
 
         var multipart = MultipartFormDataBuilder(boundary: boundary)
@@ -41,12 +33,14 @@ public final class ElevenLabsTranscriptionProvider: TranscriptionProvider {
         )
         multipart.addField(name: "model_id", value: "scribe_v2")
 
-        if let languageCode = singleLanguageCode(from: request.languageHints) {
-            multipart.addField(name: "language_code", value: languageCode)
+        if request.languageHints.count == 1 {
+            multipart.addField(name: "language_code", value: request.languageHints[0])
         }
 
         let keyterms = Self.compatibleKeyterms(from: request.customVocabulary)
-        multipart.addArrayField(name: "keyterms", values: keyterms)
+        for keyterm in keyterms {
+            multipart.addField(name: "keyterms", value: keyterm)
+        }
 
         multipart.finalize()
 
@@ -55,34 +49,13 @@ public final class ElevenLabsTranscriptionProvider: TranscriptionProvider {
         urlRequest.addValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         urlRequest.httpBody = multipart.build()
 
-        let (data, response) = try await session.data(for: urlRequest)
-
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw SpeechKitError.invalidResponse
-        }
-
-        guard httpResponse.statusCode == 200 else {
-            let body = String(data: data, encoding: .utf8) ?? "Unknown error"
-            throw configuration.access.failure(httpResponse, body: body)
-        }
-
-        let decoded = try JSONDecoder().decode(ElevenLabsAPI.BatchResponse.self, from: data)
-
-        switch decoded {
-        case .chunk(let chunk):
-            return chunk.text
-        case .multichannel(let multichannel):
-            return multichannel.transcripts.map(\.text).joined(separator: " ")
-        case .webhook(let webhook):
-            throw SpeechKitError.providerFailure("Unexpected webhook response: \(webhook.message)")
-        }
+        let (data, _) = try await configuration.access.response(to: urlRequest, on: session)
+        let decoded = try JSONDecoder().decode(Response.self, from: data)
+        return TranscriptionResult(text: decoded.text, providerID: id)
     }
 
-    private func singleLanguageCode(from hints: [String]) -> String? {
-        guard hints.count == 1 else {
-            return nil
-        }
-        return hints[0]
+    private struct Response: Decodable {
+        let text: String
     }
 
     /// Scribe v2 accepts up to 1,000 keyterms of at most 50 characters and

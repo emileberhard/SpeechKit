@@ -49,7 +49,7 @@ extension ProviderHTTPTests {
         let providers: [(any TranscriptionProvider, TranscriptionRequest)] = [
             (OpenAITranscriptionProvider(configuration: try .init(access: access, model: "gpt-4o-transcribe")), m4a),
             (ElevenLabsTranscriptionProvider(configuration: .init(access: access)), m4a),
-            (AzureSpeechTranscriptionProvider(configuration: try .init(access: access)), wav),
+            (AzureSpeechTranscriptionProvider(configuration: .init(access: access)), wav),
         ]
         for (provider, request) in providers {
             let error = try await #require(throws: SpeechKitError.self) { try await provider.transcribe(request) }

@@ -5,12 +5,12 @@ import Testing
 struct AzureSpeechTests {
     @Test func speakerAttributionRequestsBothLabelsAndWordTimes() throws {
         let (definition, _) = try AzureSpeechAPI.speakerDefinition(
-            configuration: configuration(modelOptions: .init(transcribeStyle: .clean, timestamps: AzureSpeechModelOptions.Timestamps.none)),
+            configuration: configuration(modelOptions: .init(transcribeStyle: .clean)),
             request: .init(languageHints: ["sv"], customVocabulary: ["SpeechKit"])
         )
         #expect(definition.diarization != nil)
-        #expect(definition.enhancedMode?.modelOptions?.timestamps == .word)
-        #expect(definition.enhancedMode?.modelOptions?.transcribeStyle == .clean)
+        #expect(definition.enhancedMode.modelOptions?.timestamps == .word)
+        #expect(definition.enhancedMode.modelOptions?.transcribeStyle == .clean)
         #expect(definition.locales == ["sv"])
         #expect(definition.phraseList?.phrases == ["SpeechKit"])
         let (ordinary, _) = try AzureSpeechAPI.definition(configuration: configuration(), request: .init())
@@ -76,18 +76,15 @@ struct AzureSpeechTests {
     }
 
     @Test func modelOptionsAndVocabularyUseTheAzureSchema() throws {
-        let configuration = try configuration(
-            modelOptions: .init(transcribeStyle: .clean, timestamps: .word)
-        )
         let (definition, warnings) = try AzureSpeechAPI.definition(
-            configuration: configuration,
+            configuration: configuration(modelOptions: .init(transcribeStyle: .clean)),
             request: .init(languageHints: ["en", "sv"], customVocabulary: [" SpeechKit ", "Stockholm", ""])
         )
         let json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(definition)) as? [String: Any])
         let enhanced = try #require(json["enhancedMode"] as? [String: Any])
         #expect(enhanced["model"] as? String == "MAI-Transcribe-2")
         #expect(enhanced["enabled"] as? Bool == true)
-        #expect((enhanced["modelOptions"] as? [String: Any])?["transcribeStyle"] as? String == "clean")
+        #expect(enhanced["modelOptions"] as? [String: String] == ["transcribeStyle": "clean"])
         #expect(json["modelOptions"] == nil)
         #expect(json["locales"] == nil)
         #expect(warnings.count == 1)
@@ -105,7 +102,7 @@ struct AzureSpeechTests {
     }
 
     @Test func profanityFilterIsATopLevelFieldOmittedUntilChosen() throws {
-        let unmasked = try configuration(model: .maiTranscribe25, modelOptions: .init(transcribeStyle: .verbatim), profanityFilter: AzureSpeechProfanityFilter.none)
+        let unmasked = configuration(model: .maiTranscribe25, modelOptions: .init(transcribeStyle: .verbatim), profanityFilter: AzureSpeechProfanityFilter.none)
         let (plain, _) = try AzureSpeechAPI.definition(configuration: unmasked, request: .init())
         let (speakers, _) = try AzureSpeechAPI.speakerDefinition(configuration: unmasked, request: .init())
         for definition in [plain, speakers] {
@@ -118,32 +115,10 @@ struct AzureSpeechTests {
         #expect(json["profanityFilterMode"] == nil)
     }
 
-    @Test func speakerAttributionRejectsModelsWithoutWordLabels() throws {
-        let config = try configuration(model: .maiTranscribe15)
+    @Test func instructionsAreRejected() {
         #expect(throws: SpeechKitError.self) {
-            try AzureSpeechAPI.speakerDefinition(configuration: config, request: .init())
+            try AzureSpeechAPI.definition(configuration: configuration(), request: .init(instructions: "Translate"))
         }
-    }
-
-    @Test func modelIDsAreExtensibleAndDefaultFastOmitsEnhancedMode() throws {
-        let (enhanced, _) = try AzureSpeechAPI.definition(
-            configuration: configuration(model: .enhanced("future-model")), request: .init()
-        )
-        #expect(enhanced.enhancedMode?.model == "future-model")
-        let (fast, _) = try AzureSpeechAPI.definition(configuration: configuration(model: .fast), request: .init())
-        #expect(fast.enhancedMode == nil)
-    }
-
-    @Test func onlyLLMSpeechAcceptsInstructions() throws {
-        let config = try configuration()
-        #expect(throws: SpeechKitError.self) {
-            try AzureSpeechAPI.definition(configuration: config, request: .init(instructions: "Translate"))
-        }
-        let (definition, _) = try AzureSpeechAPI.definition(
-            configuration: configuration(model: .llmSpeech), request: .init(instructions: "Use lexical format")
-        )
-        #expect(definition.enhancedMode?.prompt == ["Use lexical format"])
-        #expect(definition.enhancedMode?.task == "transcribe")
     }
 
     @Test func singleLanguageIsAnExplicitOverride() throws {
@@ -158,7 +133,7 @@ struct AzureSpeechTests {
         model: AzureSpeechModel = .maiTranscribe2,
         modelOptions: AzureSpeechModelOptions? = nil,
         profanityFilter: AzureSpeechProfanityFilter? = nil
-    ) throws -> AzureSpeechProviderConfiguration {
-        try .init(access: .testRouter(), model: model, modelOptions: modelOptions, profanityFilter: profanityFilter)
+    ) -> AzureSpeechProviderConfiguration {
+        .init(access: .testRouter(), model: model, modelOptions: modelOptions, profanityFilter: profanityFilter)
     }
 }

@@ -27,7 +27,7 @@ Azure Speech supports completed WAV/MP3/FLAC files through the existing
 
 ```swift
 let provider = AzureSpeechTranscriptionProvider(
-    configuration: try AzureSpeechProviderConfiguration(
+    configuration: AzureSpeechProviderConfiguration(
         access: .router(router),
         model: .maiTranscribe25,
         modelOptions: .init(transcribeStyle: .clean),
@@ -58,11 +58,9 @@ through `ProgressiveTranscriptionSession`'s public initializer. Only adapters
 verified to accept unknown-length HTTP bodies and their audio container should
 conform to `ProgressiveTranscriptionProvider`; Azure is the first verified one.
 
-`AzureSpeechModel.enhanced(String)` supports other model IDs on the same REST
-API; `.fast` and `.llmSpeech` select the other fast-transcription modes. MAI uses
-one language hint as a strong override; multiple hints leave automatic detection
-enabled and produce a result warning. MAI rejects arbitrary instructions;
-LLM Speech accepts them. Returned `modelID` records the requested model because
+`AzureSpeechModel` offers MAI-Transcribe-2.5 and 2. Both use one language hint as
+a strong override; multiple hints leave automatic detection enabled and produce a
+result warning. Both reject arbitrary instructions. Returned `modelID` records the requested model because
 Azure does not echo an independently verified served-model ID.
 
 MAI-2's live endpoint accepts at most 50 context items. Its adapter sends the
@@ -85,15 +83,13 @@ transcript. Callers that use attribution as an optional check must keep their
 original transcript on failure. The optional `uploadFinished` callback reports
 the elapsed time until URLSession has sent the request body; it does not claim
 that the server has processed it. No callback means upload timing is unknown.
-The removed configuration Boolean is replaced
-by this explicit operation; other Azure models continue using ordinary transcription.
 
 `profanityFilter` sets Azure's `profanityFilterMode`; omitting it keeps
 Azure's default, which masks profanity with asterisks. MAI-Transcribe-2.5 takes
 up to 10,000 dictionary terms and MAI-Transcribe-2 50, each at most 50
 characters; longer and excess terms are left out with a warning.
 
-The default REST API version is `2025-10-15`. MAI-Transcribe-2 remains a preview
+The REST API version is `2025-10-15`. MAI-Transcribe-2 remains a preview
 model. Progressive WAV uses the unknown-length convention verified against this
 API; future models and other endpoints need their own compatibility test.
 See [Microsoft's MAI documentation](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe).
@@ -680,8 +676,8 @@ do {
 ## Provider Configs
 
 - `OpenAIProviderConfiguration(access:model:)`
-- `AzureSpeechProviderConfiguration(access:model:apiVersion:modelOptions:)`
-- `AssemblyAIProviderConfiguration(access:pollInterval:speechModels:)`
+- `AzureSpeechProviderConfiguration(access:model:modelOptions:profanityFilter:)`
+- `AssemblyAIProviderConfiguration(access:pollInterval:)`
 - `AssemblyAIRealtimeSessionConfiguration(access:keyterms:languageHints:)`
 - `ElevenLabsProviderConfiguration(access:)`
 - `GeminiTranscribeProviderConfiguration(access:mode:)`

@@ -8,9 +8,9 @@ public struct AzureSpeechTranscriptionProvider: ProgressiveTranscriptionProvider
     private let configuration: AzureSpeechProviderConfiguration
     private let session: URLSession
 
-    public init(configuration: AzureSpeechProviderConfiguration, session: URLSession? = nil) {
+    public init(configuration: AzureSpeechProviderConfiguration) {
         self.configuration = configuration
-        self.session = session ?? SpeechKitURLSessionFactory.batchSession(for: configuration.access)
+        session = SpeechKitURLSessionFactory.batchSession(for: configuration.access)
     }
 
     @concurrent public func transcribe(_ request: TranscriptionRequest) async throws -> TranscriptionResult {
@@ -109,7 +109,7 @@ public struct AzureSpeechTranscriptionProvider: ProgressiveTranscriptionProvider
 
     private func makeRequest(boundary: String) throws -> URLRequest {
         var query = URLComponents()
-        query.queryItems = [.init(name: "api-version", value: configuration.apiVersion)]
+        query.queryItems = [.init(name: "api-version", value: AzureSpeechAPI.version)]
         var request = try configuration.access.azureSpeechRelay().request(
             percentEncodedPath: AzureSpeechAPI.transcribePath,
             percentEncodedQuery: query.percentEncodedQuery,
@@ -136,7 +136,7 @@ public struct AzureSpeechTranscriptionProvider: ProgressiveTranscriptionProvider
         return TranscriptionResult(
             text: decoded.combinedPhrases.map(\.text).joined(separator: "\n"),
             providerID: id,
-            modelID: configuration.model.modelID,
+            modelID: configuration.model.rawValue,
             warnings: warnings
         )
     }

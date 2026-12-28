@@ -22,12 +22,9 @@ public final class OpenAITranscriptionProvider: TranscriptionProvider {
     private let session: URLSession
     private let endpoint = URL(string: "https://api.openai.com/v1/audio/transcriptions")!
 
-    public init(
-        configuration: OpenAIProviderConfiguration,
-        session: URLSession? = nil
-    ) {
+    public init(configuration: OpenAIProviderConfiguration) {
         self.configuration = configuration
-        self.session = session ?? SpeechKitURLSessionFactory.batchSession(for: configuration.access)
+        session = SpeechKitURLSessionFactory.batchSession(for: configuration.access)
     }
 
     @concurrent public func transcribe(_ request: TranscriptionRequest) async throws -> TranscriptionResult {
@@ -60,19 +57,13 @@ public final class OpenAITranscriptionProvider: TranscriptionProvider {
         urlRequest.addValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         urlRequest.httpBody = multipart.build()
 
-        let (data, response) = try await session.data(for: urlRequest)
-
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw SpeechKitError.invalidResponse
-        }
-
-        guard httpResponse.statusCode == 200 else {
-            let body = String(data: data, encoding: .utf8) ?? "Unknown error"
-            throw configuration.access.failure(httpResponse, body: body)
-        }
-
-        let decoded = try JSONDecoder().decode(OpenAIAPI.TranscriptionResponse.self, from: data)
+        let (data, _) = try await configuration.access.response(to: urlRequest, on: session)
+        let decoded = try JSONDecoder().decode(Response.self, from: data)
         return TranscriptionResult(text: decoded.text, providerID: id)
+    }
+
+    private struct Response: Decodable {
+        let text: String
     }
 
     private func transcriptionPrompt(for request: TranscriptionRequest) -> String? {

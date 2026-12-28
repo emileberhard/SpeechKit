@@ -33,12 +33,6 @@ struct MultipartFormDataBuilder {
         append("Content-Type: \(mimeType)\r\n\r\n")
     }
 
-    mutating func addArrayField(name: String, values: [String]) {
-        for value in values {
-            addField(name: name, value: value)
-        }
-    }
-
     mutating func finalize() {
         append("--\(boundary)--\r\n")
     }
@@ -48,9 +42,6 @@ struct MultipartFormDataBuilder {
     }
 
     private mutating func append(_ string: String) {
-        guard let data = string.data(using: .utf8) else {
-            return
-        }
-        body.append(data)
+        body.append(Data(string.utf8))
     }
 }

@@ -202,7 +202,7 @@ extension ProviderHTTPTests {
         #expect(try await openAI.transcribe(Self.transcriptionRequest(fileExtension: "m4a")).text == "Hej Stockholm.")
 
         let azureAccess = try access("azure")
-        let azure = AzureSpeechTranscriptionProvider(configuration: try .init(access: azureAccess))
+        let azure = AzureSpeechTranscriptionProvider(configuration: .init(access: azureAccess))
         #expect(try await azure.transcribe(Self.transcriptionRequest(fileExtension: "wav")).text == "Hej Stockholm.")
         #expect(try azureAccess.azureSpeechRelay().transport === transport)
         try #require(requests.count == 2)
@@ -272,7 +272,7 @@ extension ProviderHTTPTests {
 
     private static func progressiveFailure(access: SpeechProviderAccess) async throws -> SpeechKitError {
         let provider = AzureSpeechTranscriptionProvider(
-            configuration: try .init(access: access)
+            configuration: .init(access: access)
         )
         let session = try await provider.startProgressiveTranscription(.init())
         return try await #require(throws: SpeechKitError.self) {

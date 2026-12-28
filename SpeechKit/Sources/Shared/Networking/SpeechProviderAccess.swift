@@ -163,6 +163,17 @@ extension SpeechProviderAccess {
         relay?.rejection(in: response) ?? .httpFailure(statusCode: response.statusCode, body: body)
     }
 
+    func response(to request: URLRequest, on session: URLSession) async throws -> (Data, HTTPURLResponse) {
+        let (data, response) = try await session.data(for: request)
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw SpeechKitError.invalidResponse
+        }
+        guard (200...299).contains(httpResponse.statusCode) else {
+            throw failure(httpResponse, body: String(data: data.prefix(64 * 1_024), encoding: .utf8) ?? "Unknown error")
+        }
+        return (data, httpResponse)
+    }
+
     package func request(upstream: URL) throws -> URLRequest {
         try forwardedRequest(upstream: upstream, webSocket: false)
     }
