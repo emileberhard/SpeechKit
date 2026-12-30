@@ -28,6 +28,25 @@ final class TestServer: Sendable {
             return count > 0 ? Array(buffer.prefix(count)) : nil
         }
 
+        func readText() -> String? {
+            while let head = read(exactly: 2) {
+                var length = Int(head[1] & 0x7F)
+                if length > 125 {
+                    guard let size = read(exactly: length == 126 ? 2 : 8) else { return nil }
+                    length = size.reduce(0) { $0 << 8 | Int($1) }
+                }
+                guard let mask = read(exactly: 4), let payload = read(exactly: length) else { return nil }
+                guard head[0] & 0xF == 1 else { continue }
+                return String(decoding: payload.enumerated().map { $1 ^ mask[$0 % 4] }, as: UTF8.self)
+            }
+            return nil
+        }
+
+        private func read(exactly count: Int) -> [UInt8]? {
+            var bytes = [UInt8](repeating: 0, count: count)
+            return count == 0 || recv(descriptor, &bytes, count, Int32(MSG_WAITALL)) == count ? bytes : nil
+        }
+
         func readUntilClosed() {
             while read() != nil {}
         }
