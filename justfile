@@ -15,7 +15,7 @@ package-command archive:
 
 build-ios:
     xcodebuild -quiet -scheme DictationLibrary -configuration Release -destination 'generic/platform=iOS' -derivedDataPath .local/DerivedData CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build
-    xcodebuild -quiet -scheme SpeakerRecognition -configuration Release -destination 'generic/platform=iOS' -derivedDataPath .local/DerivedData CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build
+    xcodebuild -quiet -scheme VoiceLibrary -configuration Release -destination 'generic/platform=iOS' -derivedDataPath .local/DerivedData CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build
     xcodebuild -quiet -scheme SpeechDetection -configuration Release -destination 'generic/platform=iOS' -derivedDataPath .local/DerivedData CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build
 
 speaker-model:
