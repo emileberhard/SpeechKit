@@ -106,7 +106,7 @@ migration fix-its do, would keep the hop without documenting which work needs it
 ## Build and release ownership
 
 The public package remains SwiftPM-only. `SpeechKit`'s transcription,
-`SpeechDetection` and `VoicePrints` also run on Linux; recording, the archive and
+`SpeechDetection`, `VoicePrints` and `SpeakerSeparation` also run on Linux; recording, the archive and
 speaker recognition require Apple frameworks. Hosted macOS tests and a
 generic iOS Release build cover the Apple platforms, and the same tests run in
 Swift's Linux image. `DictationLibrary`'s
@@ -327,6 +327,31 @@ a successor of the model no longer fits in a short file.
 
 `just speech-detector` extracts the 16 kHz weights from the pinned, SHA-256-verified
 ONNX file and writes the reference probabilities the tests compare against.
+
+## Speaker separation
+
+`SpeakerSeparation` runs two models a server or a Mac app installs itself:
+NVIDIA's streaming diarization models through
+[NeMo-Speech.cpp](https://github.com/NVIDIA/NeMo-Speech.cpp), and any voice print
+model in ONNX. It hands over each speaker's probability per frame and a `VoicePrint`.
+Thresholds, names and memory stay with the caller.
+
+Both engines are opened with `dlopen` through their C interfaces, so the package
+ships and links no binary: a consumer chooses the build with Vulkan, Metal or
+another backend and updates it on its own schedule. The committed headers fix which
+versions fit. ONNX Runtime hands out its interface by version and refuses when it is
+older than the header; NeMo-Speech.cpp's configuration carries its own size.
+A library stays open for the life of the process, because neither supports being
+unloaded after it has started threads.
+
+Each engine has one thread of its own, as the executor of its actors, so work that
+takes a second never holds a thread of Swift's pool. A `SpeakerSeparator` and all its
+streams share that thread: the streams use one model, and the text of an error
+belongs to the thread's latest call. A `VoicePrinter` prints one stretch at a time.
+
+`SpeakerRecognition` keeps its Core ML model, which needs no installation and works
+on phones. Its prints and those of the same network in ONNX are different models to
+`VoicePrint`, because precision and input window differ.
 
 ## Speaker recognition
 

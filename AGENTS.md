@@ -1,9 +1,9 @@
 # SpeechKit
 
-A public SwiftPM library with five products: `SpeechKit` and the optional
-`DictationLibrary`, `SpeakerRecognition`, `SpeechDetection` and `VoicePrints`.
-It targets iOS 26 and macOS 26 with Swift 6.4; `SpeechKit`, `SpeechDetection` and
-`VoicePrints` also run on Linux.
+A public SwiftPM library with six products: `SpeechKit` and the optional
+`DictationLibrary`, `SpeakerRecognition`, `SpeechDetection`, `VoicePrints` and
+`SpeakerSeparation`. It targets iOS 26 and macOS 26 with Swift 6.4; `SpeechKit`,
+`SpeechDetection`, `VoicePrints` and `SpeakerSeparation` also run on Linux.
 
 Read the part of [docs/architecture.md](docs/architecture.md) or
 [docs/speaker-recognition.md](docs/speaker-recognition.md) that covers what you
@@ -22,6 +22,8 @@ the behavior.
 | `SpeakerRecognition/Sources` | The speaker model, recognition policy, voice profiles and history replay |
 | `SpeechDetection/Sources` | Whether a frame of audio is speech: Silero VAD's weights and their evaluation |
 | `VoicePrints/Sources` | What a voice print is and how two of the same model compare |
+| `SpeakerSeparation/Sources` | Running NeMo-Speech.cpp and ONNX Runtime models for who speaks when and voice prints |
+| `SpeakerSeparation/CNemoSpeech`, `COnnxRuntime` | The C headers of the two engines, as their versions ship them |
 
 Adapters own wire formats and limits; core APIs stay provider-neutral. Apps own
 settings, account isolation, directories, diagnostics and background time.
@@ -30,6 +32,7 @@ settings, account isolation, directories, diagnostics and background time.
 
 `just` lists the commands; they build with the Xcode in `.xcode-version`, like CI.
 Regenerate the committed models only with `just speaker-model` and `just speech-detector`.
+`ONNXRUNTIME_LIBRARY` names the runtime the `VoicePrinter` tests need; without it they are skipped.
 
 This repository is public. Keep local diagnostics in ignored `.local/`, and never
 commit credentials, personal endpoints or configuration, raw provider output,

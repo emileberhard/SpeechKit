@@ -1,0 +1,4 @@
+module CNemoSpeech {
+    header "nemo_speech_diar.h"
+    export *
+}

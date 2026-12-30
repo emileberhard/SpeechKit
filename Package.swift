@@ -77,7 +77,8 @@ let package = Package(
     products: [
         .library(name: "SpeechKit", targets: ["SpeechKit"]),
         .library(name: "SpeechDetection", targets: ["SpeechDetection"]),
-        .library(name: "VoicePrints", targets: ["VoicePrints"])
+        .library(name: "VoicePrints", targets: ["VoicePrints"]),
+        .library(name: "SpeakerSeparation", targets: ["SpeakerSeparation"])
     ] + appleOnlyProducts,
     dependencies: networking.packages,
     targets: [
@@ -85,6 +86,10 @@ let package = Package(
         .testTarget(name: "SpeechDetectionTests", dependencies: ["SpeechDetection"], path: "SpeechDetection/Tests", resources: [.process("Fixtures")], swiftSettings: swiftSettings),
         .target(name: "VoicePrints", path: "VoicePrints/Sources", swiftSettings: swiftSettings),
         .testTarget(name: "VoicePrintsTests", dependencies: ["VoicePrints"], path: "VoicePrints/Tests", swiftSettings: swiftSettings),
+        .systemLibrary(name: "CNemoSpeech", path: "SpeakerSeparation/CNemoSpeech"),
+        .systemLibrary(name: "COnnxRuntime", path: "SpeakerSeparation/COnnxRuntime"),
+        .target(name: "SpeakerSeparation", dependencies: ["CNemoSpeech", "COnnxRuntime", "VoicePrints"], path: "SpeakerSeparation/Sources", swiftSettings: swiftSettings),
+        .testTarget(name: "SpeakerSeparationTests", dependencies: ["SpeakerSeparation"], path: "SpeakerSeparation/Tests", resources: [.process("Fixtures")], swiftSettings: swiftSettings),
         .target(
             name: "SpeechKit",
             dependencies: networking.products,

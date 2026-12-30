@@ -1,0 +1,23 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.14"
+# dependencies = ["onnx==1.24.0"]
+# ///
+from pathlib import Path
+
+from onnx import TensorProto, checker, helper, save
+
+FIXTURE = Path(__file__).parent.parent / "SpeakerSeparation/Tests/Fixtures/LoudestQuietestMean.onnx"
+
+audio = helper.make_tensor_value_info("audio", TensorProto.FLOAT, [1, "samples"])
+values = helper.make_tensor_value_info("values", TensorProto.FLOAT, [1, 3])
+nodes = [
+    helper.make_node(operator, ["audio", "axes"], [operator], keepdims=1)
+    for operator in ("ReduceMax", "ReduceMin", "ReduceMean")
+]
+nodes.append(helper.make_node("Concat", ["ReduceMax", "ReduceMin", "ReduceMean"], ["values"], axis=1))
+axes = helper.make_tensor("axes", TensorProto.INT64, [1], [1])
+graph = helper.make_graph(nodes, "loudest-quietest-mean", [audio], [values], [axes])
+model = helper.make_model(graph, ir_version=10, opset_imports=[helper.make_opsetid("", 18)])
+checker.check_model(model)
+save(model, FIXTURE)

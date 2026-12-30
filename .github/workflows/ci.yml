@@ -35,6 +35,17 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install ONNX Runtime
+        env:
+          VERSION: 1.32.0
+          SHA256: bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends curl
+          archive="$RUNNER_TEMP/onnxruntime.tgz"
+          curl -fsSL --retry 3 -o "$archive" "https://github.com/microsoft/onnxruntime/releases/download/v$VERSION/onnxruntime-linux-x64-$VERSION.tgz"
+          echo "$SHA256  $archive" | sha256sum -c
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          echo "ONNXRUNTIME_LIBRARY=$RUNNER_TEMP/onnxruntime-linux-x64-$VERSION/lib/libonnxruntime.so.$VERSION" >> "$GITHUB_ENV"
       - run: swift test
 
   ios:

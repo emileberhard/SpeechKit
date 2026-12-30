@@ -940,6 +940,51 @@ the mean of no prints. The encoded form is `{"model": version, "values": [number
 and stays stable. Decoding throws for another model and for values that are not a
 print.
 
+## Optional speaker separation
+
+Add the `SpeakerSeparation` product to follow who speaks in one stream of sound, on
+macOS and Linux. It runs models and engines that you install and name by path:
+
+| | Engine | Model |
+| --- | --- | --- |
+| `SpeakerSeparator` | NeMo-Speech.cpp 0.4.0, `libnemo_speech_asr_c` | a streaming Sortformer or Nemotron diarization model in GGUF |
+| `VoicePrinter` | ONNX Runtime 1.32 or later, `libonnxruntime` | sound in as `[1, samples]`, one voice print out, both `Float32` |
+
+```swift
+import SpeakerSeparation
+import VoicePrints
+
+let separator = try SpeakerSeparator(configuration: .init(
+    library: nemoSpeechLibrary,
+    model: diarizationModel,
+    geometry: .init(chunkFrames: 6, rightContextFrames: 1, queueFrames: 264, speakerCacheFrames: 264, updatePeriodFrames: 222)
+))
+let stream = try await separator.stream()
+let heard = try await stream.hear(samples)
+for frame in heard.frames { print(frame, heard[frame]) }
+let end = try await stream.finish()
+
+let printer = try VoicePrinter<MyModel>(library: onnxRuntime, model: voicePrintModel, threads: 4)
+let print = try await printer.print(of: samples)
+```
+
+Sound is 16 kHz mono between −1 and 1, in pieces of any length. `hear` returns what the
+engine keeps: a probability for each of `speakerCount` speakers in every frame of
+`samplesPerFrame` samples, numbered from the start of the stream. Later answers may
+revise frames that are still kept, and leave out the oldest ones. No frame lies
+after the sound. `finish` returns the last frames, which wait for sound after them;
+hear nothing more after it.
+
+Let go of every stream and the separator before the process exits: with Metal, the
+engine aborts a process that still holds a model.
+
+The geometry is the model's: how many frames it takes at a time and how much it
+remembers. Shorter chunks answer sooner and cost more. Speakers are numbered in the
+order they were first heard, in each stream on its own.
+
+`SpeakerSeparationError` tells a library that could not be used, what the engine
+said when it failed, a model of another kind, and sound without a voice in it.
+
 ## Optional speaker recognition
 
 Add the `SpeakerRecognition` product only to targets that recognize speakers.
