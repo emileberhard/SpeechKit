@@ -28,8 +28,12 @@ purged when sharing is switched off or the account departs.
 
 Optional SpeakerRecognition keeps its voice profile in the caller's isolated
 local directory, excluded from backup. It retains voice embeddings from up to
-24 recent qualifying recordings, including voices outside the majority. It has no upload or synchronization path
-for that profile. Apps supply the identity boundary, Forget My Voice and any
+24 recent qualifying recordings, including voices outside the majority, each with
+its recording's ID and start. It has no upload path of its own. The optional
+VoiceLibrary shares the voice through the host's private CloudKit container in an
+encrypted field: at most 24 samples per speaker model, only from a trusted
+profile and only those that match its predominant voice, which can be wrong.
+Forget My Voice also empties that record. Voices are left out of exports. Apps supply the identity boundary, Forget My Voice and any
 network operation that fetches speaker labels. Retiring the store and forgetting
 a capture revoke late filtering and learning; normal teardown after delivery
 preserves the completed capture's learning.

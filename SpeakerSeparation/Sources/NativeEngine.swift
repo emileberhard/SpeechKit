@@ -24,7 +24,7 @@ struct NativeLibrary {
     }
 }
 
-final class EngineThread: SerialExecutor {
+final class EngineQueue: SerialExecutor {
     private let queue: DispatchQueue
 
     init(_ label: String) {

@@ -24,7 +24,30 @@ jobs:
       - run: scripts/select-xcode
       - run: swift --version
       - run: scripts/check-speaker-model
+      - run: brew install --quiet ffmpeg
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
       - run: swift test --jobs 4
+
+  command:
+    strategy:
+      matrix:
+        include:
+          - runner: xcode-27
+          - runner: ubuntu-24.04
+            container: swift:6.4.4-trixie@sha256:3c0599b4618b541167e27ac00aa9ad3de38e5354d272d8f32db130606ec31064
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - if: runner.os == 'macOS'
+        run: scripts/select-xcode
+      - run: scripts/package-command speechkit.tar.gz
 
   linux:
     runs-on: ubuntu-24.04
@@ -35,12 +58,12 @@ jobs:
         with:
           persist-credentials: false
 
+      - run: apt-get update && apt-get install --yes --no-install-recommends curl ffmpeg
       - name: Install ONNX Runtime
         env:
           VERSION: 1.32.0
           SHA256: bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503
         run: |
-          apt-get update && apt-get install -y --no-install-recommends curl
           archive="$RUNNER_TEMP/onnxruntime.tgz"
           curl -fsSL --retry 3 -o "$archive" "https://github.com/microsoft/onnxruntime/releases/download/v$VERSION/onnxruntime-linux-x64-$VERSION.tgz"
           echo "$SHA256  $archive" | sha256sum -c
@@ -60,5 +83,5 @@ jobs:
       - name: Build all products for iOS
         run: |
           xcodebuild -quiet -scheme DictationLibrary -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/build" CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build
-          xcodebuild -quiet -scheme SpeakerRecognition -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/build" CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build
+          xcodebuild -quiet -scheme VoiceLibrary -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/build" CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build
           xcodebuild -quiet -scheme SpeechDetection -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/build" CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build

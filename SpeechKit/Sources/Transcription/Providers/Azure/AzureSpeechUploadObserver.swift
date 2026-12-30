@@ -2,9 +2,10 @@ import Foundation
 import Synchronization
 
 extension URLSession {
-    func upload(_ request: URLRequest, bodyBytes: Int, transport: SpeechRelayTransport?,
+    func upload(_ request: URLRequest, bodyBytes: Int, transport: SpeechRelayTransport?, responseTimeout: Duration,
                 finished: (@Sendable (Duration) -> Void)?) async throws -> (Data, URLResponse) {
-        let observer = AzureSpeechUploadObserver(bodyBytes: bodyBytes, transport: transport, completed: finished)
+        let observer = AzureSpeechUploadObserver(bodyBytes: bodyBytes, transport: transport, completed: finished,
+                                                 responseTimeout: responseTimeout)
         defer { observer.stop() }
         do {
             return try await data(for: request, delegate: observer)

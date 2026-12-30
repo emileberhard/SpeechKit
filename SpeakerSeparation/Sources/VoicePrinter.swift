@@ -9,13 +9,13 @@ public actor VoicePrinter<Model: VoicePrintModel> {
         let memory: OpaquePointer
     }
 
-    private nonisolated let thread = EngineThread("VoicePrinter")
+    private nonisolated let queue = EngineQueue("VoicePrinter")
     private let runtime: OnnxRuntime
     private let loaded: Loaded
     private let input: String
     private let output: String
 
-    public nonisolated var unownedExecutor: UnownedSerialExecutor { thread.asUnownedSerialExecutor() }
+    public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
     public init(library: URL, model: URL, threads: Int) throws {
         let runtime = try OnnxRuntime(library: library)

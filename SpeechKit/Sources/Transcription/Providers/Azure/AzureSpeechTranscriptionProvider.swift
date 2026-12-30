@@ -34,8 +34,20 @@ public struct AzureSpeechTranscriptionProvider: TranscriptionProvider {
         return try JSONDecoder().decode(AzureSpeechAPI.SpeakerResponse.self, from: data).validatedPhrases()
     }
 
+    @concurrent public func transcribeTimed(_ request: TranscriptionRequest) async throws -> TimedTranscript {
+        let (definition, warnings) = try AzureSpeechAPI.speakerDefinition(configuration: configuration, request: .init(
+            languageHints: request.languageHints, customVocabulary: request.customVocabulary, instructions: request.instructions
+        ))
+        let form = try Self.multipart(definition)
+        let (data, response) = try await FileTranscription.send {
+            try await upload(request.audio, multipart: form, uploadFinished: nil, responseTimeout: FileTranscription.responseTimeout)
+        }
+        let result = try decode(data, response: response, warnings: warnings)
+        return TimedTranscript(result: result, turns: try JSONDecoder().decode(AzureSpeechAPI.TimedResponse.self, from: data).turns)
+    }
+
     private func upload(_ audio: TranscriptionAudio, multipart form: MultipartFormDataBuilder,
-                        uploadFinished: (@Sendable (Duration) -> Void)?)
+                        uploadFinished: (@Sendable (Duration) -> Void)?, responseTimeout: Duration = .seconds(30))
         async throws -> (Data, HTTPURLResponse) {
         let fileExtension = audio.fileExtension.lowercased()
         guard ["wav", "mp3", "flac"].contains(fileExtension),
@@ -51,8 +63,10 @@ public struct AzureSpeechTranscriptionProvider: TranscriptionProvider {
         var urlRequest = try makeRequest(contentType: multipart.contentType)
         let body = multipart.finish()
         urlRequest.httpBody = body
+        urlRequest.timeoutInterval = max(urlRequest.timeoutInterval, responseTimeout / .seconds(1))
         let (data, response) = try await session.upload(urlRequest, bodyBytes: body.count,
-                                                        transport: configuration.access.transport, finished: uploadFinished)
+                                                        transport: configuration.access.transport, responseTimeout: responseTimeout,
+                                                        finished: uploadFinished)
         guard let response = response as? HTTPURLResponse else { throw SpeechKitError.invalidResponse }
         return (data, response)
     }

@@ -55,8 +55,36 @@ jobs:
             sleep 10
           done
 
-  github-release:
+  command:
     needs: admit
+    strategy:
+      matrix:
+        include:
+          - platform: macos-arm64
+            runner: xcode-27
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+            container: swift:6.4.4-trixie@sha256:3c0599b4618b541167e27ac00aa9ad3de38e5354d272d8f32db130606ec31064
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - if: runner.os == 'macOS'
+        run: scripts/select-xcode
+      - run: scripts/package-command "speechkit-${{ github.ref_name }}-${{ matrix.platform }}.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: speechkit-${{ matrix.platform }}
+          path: speechkit-*.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  github-release:
+    needs: command
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -66,7 +94,12 @@ jobs:
       GH_REPO: ${{ github.repository }}
       VERSION: ${{ github.ref_name }}
     steps:
-      - name: Publish the tag message as the release notes
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/archives
+          merge-multiple: true
+
+      - name: Publish the tag message as the release notes with the command's archives
         run: |
           newest=$(gh api --paginate "repos/$GH_REPO/tags?per_page=100" --jq '.[].name' | grep -E '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' | sort -V | tail -1)
           latest=false
@@ -74,4 +107,4 @@ jobs:
           tag=$(gh api "repos/$GH_REPO/git/ref/tags/$VERSION" --jq .object.sha)
           gh api "repos/$GH_REPO/git/tags/$tag" --jq .message > "$RUNNER_TEMP/notes.md"
           [[ -s $RUNNER_TEMP/notes.md ]] || { echo "::error::The $VERSION tag has no message to publish."; exit 1; }
-          gh release create "$VERSION" --verify-tag --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md" --latest="$latest"
+          gh release create "$VERSION" "$RUNNER_TEMP"/archives/*.tar.gz --verify-tag --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md" --latest="$latest"

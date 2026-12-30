@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import SpeakerSeparation
 
@@ -8,21 +9,26 @@ private struct FakeStream {
 }
 
 private let framesKept = 6
+private let closed = Mutex<[String]>([])
 
 private func fake(_ stream: OpaquePointer) -> UnsafeMutablePointer<FakeStream> {
     UnsafeMutablePointer(stream)
 }
 
 extension NemoSpeech {
-    fileprivate static func fake(speakerCount: @escaping @convention(c) (Handle) -> Int32 = { _ in 2 }) -> NemoSpeech {
+    fileprivate static func fake(
+        speakerCount: @escaping @convention(c) (Handle) -> Int32 = { _ in 2 },
+        destroyModel: @escaping @convention(c) (Handle) -> Void = { UnsafeMutablePointer<UInt8>($0).deallocate() },
+        closeStream: @escaping @convention(c) (Handle) -> Void = { SpeakerSeparationTests.fake($0).deallocate() }
+    ) -> NemoSpeech {
         NemoSpeech(
             lastError: { UnsafePointer(strdup("Too loud")) },
             createModel: { settings, model in
-                guard settings.pointee.size > 0, String(cString: settings.pointee.preset) == "v3-streaming" else { return 1 }
+                guard settings.pointee.size > 0, settings.pointee.preset == nil else { return 1 }
                 model.pointee = OpaquePointer(UnsafeMutablePointer<UInt8>.allocate(capacity: 1))
                 return 0
             },
-            destroyModel: { UnsafeMutablePointer<UInt8>($0).deallocate() },
+            destroyModel: destroyModel,
             speakerCount: speakerCount,
             secondsPerFrame: { _ in 0.01 },
             openStream: { _, stream in
@@ -40,7 +46,7 @@ extension NemoSpeech {
                 SpeakerSeparationTests.fake(stream).pointee.isFinished = true
                 return 0
             },
-            closeStream: { SpeakerSeparationTests.fake($0).deallocate() },
+            closeStream: closeStream,
             frameCount: { stream in
                 let state = SpeakerSeparationTests.fake(stream).pointee
                 return Int64(state.samples / 160 + (state.isFinished ? 2 : 0))
@@ -83,6 +89,22 @@ extension NemoSpeech {
     @Test func theEnginesOwnWordsExplainAFailure() async throws {
         let stream = try await SpeakerSeparator(engine: .fake(), configuration: Self.configuration).stream()
         await #expect(throws: SpeakerSeparationError.engine("Too loud")) { try await stream.hear([9]) }
+    }
+
+    @Test func theLastStreamClosesBeforeItsModelAndBothBeforeTheCallerGoesOn() async throws {
+        func listen() async throws {
+            let engine = NemoSpeech.fake(
+                destroyModel: { _ in closed.withLock { $0.append("model") } },
+                closeStream: { _ in
+                    Thread.sleep(forTimeInterval: 0.01)
+                    closed.withLock { $0.append("stream") }
+                }
+            )
+            let stream = try await SpeakerSeparator(engine: engine, configuration: Self.configuration).stream()
+            _ = try await stream.hear([0])
+        }
+        try await listen()
+        #expect(closed.withLock { $0 } == ["stream", "model"])
     }
 
     @Test func aModelWithoutSpeakersIsRefused() {

@@ -36,11 +36,11 @@ public actor SpeakerSeparator {
 
     public nonisolated let speakerCount: Int
     public nonisolated let samplesPerFrame: Int
-    private nonisolated let thread = EngineThread("SpeakerSeparator")
+    private nonisolated let queue = EngineQueue("SpeakerSeparator")
     fileprivate nonisolated let engine: NemoSpeech
     private let model: Opened
 
-    public nonisolated var unownedExecutor: UnownedSerialExecutor { thread.asUnownedSerialExecutor() }
+    public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
     public init(configuration: SpeakerSeparatorConfiguration) throws {
         try self.init(engine: NemoSpeech(library: configuration.library), configuration: configuration)
@@ -50,21 +50,19 @@ public actor SpeakerSeparator {
         let geometry = configuration.geometry
         var handle: NemoSpeech.Handle?
         try configuration.model.path(percentEncoded: false).withCString { path in
-            try "v3-streaming".withCString { preset in
-                var settings = nemo_speech_diar_model_config(
-                    size: MemoryLayout<nemo_speech_diar_model_config>.size,
-                    model_path: path,
-                    gpu: 0,
-                    preset: preset,
-                    chunk_frames: Int32(geometry.chunkFrames),
-                    right_context_frames: Int32(geometry.rightContextFrames),
-                    left_context_frames: -1,
-                    fifo_frames: Int32(geometry.queueFrames),
-                    spkcache_frames: Int32(geometry.speakerCacheFrames),
-                    update_period_frames: Int32(geometry.updatePeriodFrames)
-                )
-                try engine.check(engine.createModel(&settings, &handle))
-            }
+            var settings = nemo_speech_diar_model_config(
+                size: MemoryLayout<nemo_speech_diar_model_config>.size,
+                model_path: path,
+                gpu: 0,
+                preset: nil,
+                chunk_frames: Int32(geometry.chunkFrames),
+                right_context_frames: Int32(geometry.rightContextFrames),
+                left_context_frames: -1,
+                fifo_frames: Int32(geometry.queueFrames),
+                spkcache_frames: Int32(geometry.speakerCacheFrames),
+                update_period_frames: Int32(geometry.updatePeriodFrames)
+            )
+            try engine.check(engine.createModel(&settings, &handle))
         }
         guard let handle else { throw SpeakerSeparationError.unusableModel }
         speakerCount = Int(engine.speakerCount(handle))
@@ -92,18 +90,19 @@ private struct Opened: @unchecked Sendable {
 
 public actor SpeakerStream {
     private let separator: SpeakerSeparator
-    private let handle: NemoSpeech.Handle
+    private let opened: Opened
+    private var handle: NemoSpeech.Handle { opened.handle }
     private var heardSamples = 0
 
     public nonisolated var unownedExecutor: UnownedSerialExecutor { separator.unownedExecutor }
 
     fileprivate init(separator: SpeakerSeparator, opened: Opened) {
         self.separator = separator
-        handle = opened.handle
+        self.opened = opened
     }
 
-    isolated deinit {
-        separator.engine.closeStream(handle)
+    deinit {
+        separator.engine.closeStream(opened.handle)
     }
 
     public func hear(_ samples: [Float]) throws -> SpeakerActivity {
@@ -146,8 +145,8 @@ public struct SpeakerActivity: Equatable, Sendable {
         frames = firstFrame..<firstFrame + probabilities.count / speakerCount
     }
 
-    public subscript(frame: Int) -> ArraySlice<Float> {
+    public subscript(frame: Int) -> [Float] {
         let offset = (frame - frames.lowerBound) * speakerCount
-        return probabilities[offset..<offset + speakerCount]
+        return Array(probabilities[offset..<offset + speakerCount])
     }
 }

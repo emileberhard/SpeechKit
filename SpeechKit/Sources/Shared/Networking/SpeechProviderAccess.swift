@@ -169,12 +169,21 @@ extension SpeechProviderAccess {
     }
 
     package func send(_ request: URLRequest, over session: URLSession) async throws -> (data: Data, response: HTTPURLResponse) {
+        let (data, response) = try await reply(to: request, over: session)
+        try requireSuccess(data, response)
+        return (data, response)
+    }
+
+    func reply(to request: URLRequest, over session: URLSession) async throws -> (Data, HTTPURLResponse) {
         let (data, response) = try await session.data(for: request)
         guard let response = response as? HTTPURLResponse else { throw SpeechKitError.invalidResponse }
+        return (data, response)
+    }
+
+    func requireSuccess(_ data: Data, _ response: HTTPURLResponse) throws {
         guard (200..<300).contains(response.statusCode) else {
             throw failure(response, body: String(decoding: data.prefix(Self.errorBodyByteLimit), as: UTF8.self))
         }
-        return (data, response)
     }
 
     package func request(upstream: URL) throws -> URLRequest {

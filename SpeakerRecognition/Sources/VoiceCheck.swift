@@ -363,7 +363,7 @@ public actor VoiceCheck {
         guard let ownVoice = voice.embedding else { return unfiltered(.undecided) }
         do {
             guard let phrases else { throw VoiceFilterError.voicesUnavailable }
-            let audio = SpeakerAudio(embedder: try SpeakerEmbedder(modelURL: SpeakerEmbedder.requireModelURL()), pcm: PCM16Audio(pcm16))
+            let audio = SpeakerAudio(embedder: try SpeakerEmbedder(), pcm: PCM16Audio(pcm16))
             let voices = TranscriptVoices(everyone, linesAreSpeakerTurns: linesAreSpeakerTurns)
             let result = try await VoiceFilter.apply(phrases, everyone: everyone, marksAnotherSpeaker: voices.marksAnotherSpeaker,
                                                      audio: audio, ownVoice: ownVoice)
