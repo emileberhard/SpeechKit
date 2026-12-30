@@ -132,13 +132,17 @@ actor RealtimeWebSocketConnection<Event: Sendable> {
         _ operation: @Sendable (isolated RealtimeWebSocketConnection) async throws -> Void
     ) async throws {
         guard let task = socket?.task else { throw notConnectedError }
-        try await withTaskCancellationHandler {
+        do {
+            try await withTaskCancellationHandler {
+                try await operation(self)
+            } onCancel: {
+                Task { await close(task, code: .goingAway) }
+            }
+        } catch {
             try Task.checkCancellation()
-            try await operation(self)
-            try Task.checkCancellation()
-        } onCancel: {
-            Task { await close(task, code: .goingAway, error: CancellationError()) }
+            throw error
         }
+        try Task.checkCancellation()
     }
 
     func waitUntilReady() async throws {
