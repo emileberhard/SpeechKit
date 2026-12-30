@@ -106,8 +106,8 @@ migration fix-its do, would keep the hop without documenting which work needs it
 ## Build and release ownership
 
 The public package remains SwiftPM-only. Its products require Apple frameworks,
-so hosted macOS tests and a generic iOS Release build cover the supported
-platforms; a Linux lane would require a product change. `DictationLibrary`'s
+except `SpeechDetection`, which also runs on Linux. Hosted macOS tests and a
+generic iOS Release build cover the Apple platforms. `DictationLibrary`'s
 generated Xcode scheme includes its `SpeechKit` dependency, so unsigned iOS
 builds of it, `SpeakerRecognition` and `SpeechDetection` cover all products without
 maintaining another project. The package has no external dependencies or
@@ -296,7 +296,7 @@ would need per-member consent.
 
 `SpeechDetection` is an optional product without dependencies. It answers one
 question, how likely a 32 ms frame is to be speech, and leaves thresholds,
-pauses and capture to the caller. A `SpeechDetector` value holds one stream's
+pauses and capture to the caller. A `VoiceActivityDetector` value holds one stream's
 state; streams share the weights.
 
 It evaluates [Silero VAD](https://github.com/snakers4/silero-vad) v6.3 in plain
@@ -304,11 +304,13 @@ Swift. Every part of that network, from its spectrum to its recurrent gates, is 
 matrix applied to a window of numbers, so one inner loop covers it and the
 package needs no inference engine on any platform. The probabilities stay within
 0.001 of the ONNX model on the reference audio. A frame takes about 0.07 ms in a
-release build on an M6 processor, and 15 ms in an unoptimized one.
+release build on an M6 processor. Apple platforms multiply with Accelerate, which
+keeps unoptimized builds faster than real time; the loop for Linux takes 15 ms a
+frame without optimization, so run a server in release.
 
 ONNX Runtime and NeMo-Speech.cpp run the same model but add a binary dependency
 of megabytes per platform for a network of 0.3 million numbers. Core ML does not
-reach Linux and wakes a separate runtime for every frame. Reconsider an engine if
+reach Linux. Reconsider an engine if
 a successor of the model no longer fits in a short file.
 
 `just speech-detector` extracts the 16 kHz weights from the pinned, SHA-256-verified

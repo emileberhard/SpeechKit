@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Accelerate)
+import Accelerate
+#endif
 
 struct SileroModel: Sendable {
     struct State: Sendable {
@@ -20,7 +23,7 @@ struct SileroModel: Sendable {
     private let output: Layer
 
     init(contentsOf url: URL?) throws {
-        guard let url else { throw SpeechDetectorError.modelMissing }
+        guard let url else { throw VoiceActivityDetectorError.modelMissing }
         var weights = try Weights(Data(contentsOf: url))
         spectrum = try weights.layer(outputs: 2 * Self.bins, inputs: Self.window)
         encoder = [
@@ -32,7 +35,7 @@ struct SileroModel: Sendable {
         input = try weights.layer(outputs: 4 * Self.width, inputs: Self.width)
         recurrent = try weights.layer(outputs: 4 * Self.width, inputs: Self.width)
         output = try weights.layer(outputs: 1, inputs: Self.width)
-        guard weights.isEmpty else { throw SpeechDetectorError.modelDamaged }
+        guard weights.isEmpty else { throw VoiceActivityDetectorError.modelDamaged }
     }
 
     func probability(of samples: [Float], state: inout State) -> Float {
@@ -91,6 +94,11 @@ private struct Layer: Sendable {
     }
 
     private static func dot(_ left: UnsafeRawPointer, _ right: UnsafeRawPointer, count: Int) -> Float {
+        #if canImport(Accelerate)
+        var sum: Float = 0
+        vDSP_dotpr(left.assumingMemoryBound(to: Float.self), 1, right.assumingMemoryBound(to: Float.self), 1, &sum, vDSP_Length(count))
+        return sum
+        #else
         var sums = SIMD16<Float>.zero
         var offset = 0
         while offset + 64 <= 4 * count {
@@ -103,6 +111,7 @@ private struct Layer: Sendable {
             offset += 4
         }
         return sum
+        #endif
     }
 }
 
@@ -110,7 +119,7 @@ private struct Weights {
     private var values: ArraySlice<Float>
 
     init(_ data: Data) throws {
-        guard data.count.isMultiple(of: 4) else { throw SpeechDetectorError.modelDamaged }
+        guard data.count.isMultiple(of: 4) else { throw VoiceActivityDetectorError.modelDamaged }
         values = data.withUnsafeBytes { bytes in
             stride(from: 0, to: bytes.count, by: 4).map { Float(bitPattern: UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: $0, as: UInt32.self))) }
         }[...]
@@ -123,7 +132,7 @@ private struct Weights {
     }
 
     private mutating func take(_ count: Int) throws -> [Float] {
-        guard values.count >= count else { throw SpeechDetectorError.modelDamaged }
+        guard values.count >= count else { throw VoiceActivityDetectorError.modelDamaged }
         defer { values = values.dropFirst(count) }
         return Array(values.prefix(count))
     }

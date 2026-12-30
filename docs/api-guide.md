@@ -882,20 +882,20 @@ SPEECHKIT_BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter Re
 ## Optional speech detection
 
 Add the `SpeechDetection` product to tell speech from other sound. Create one
-`SpeechDetector` per audio stream and give it consecutive frames of
-`SpeechDetector.frameSamples` (512) samples of 16 kHz mono audio between −1 and 1:
+`VoiceActivityDetector` per audio stream and give it consecutive frames of
+`frameSamples` (512) samples of 16 kHz mono audio between −1 and 1:
 
 ```swift
 import SpeechDetection
 
-var detector = try SpeechDetector()
+var detector = try VoiceActivityDetector()
 let isSpeech = try detector.probability(ofFrame: frame) > 0.5
 ```
 
 The detector remembers what it heard, so never feed it two streams or skip
-frames. After a gap, start a new one. It throws `SpeechDetectorError` for another
-frame length. Apple's Speech framework has a class of the same name; a file that
-imports both writes `SpeechDetection.SpeechDetector`.
+frames. After a gap, start a new one. It throws `VoiceActivityDetectorError` for
+another frame length and for a sample outside −1 to 1, and then still knows
+exactly what it knew before that frame.
 
 ## Optional speaker recognition
 
