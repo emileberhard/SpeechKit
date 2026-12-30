@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import Testing
 @testable import SpeechKit
 
@@ -29,5 +32,11 @@ extension URLRequest {
 
     func queryValue(_ name: String) -> String? {
         queryItems.first { $0.name == name }?.value
+    }
+}
+
+extension SpeechProviderAccess {
+    static func testRouter() throws -> SpeechProviderAccess {
+        .router(try LLMRouter(origin: URL(string: "https://router.test")!, key: "llmr_test"))
     }
 }

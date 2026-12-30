@@ -1,5 +1,10 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if canImport(OSLog)
 import OSLog
+#endif
 
 public actor AssemblyAIRealtimeSession: RealtimeTranscriptionSession {
     public nonisolated var sampleRate: Int { 16_000 }

@@ -105,14 +105,26 @@ migration fix-its do, would keep the hop without documenting which work needs it
 
 ## Build and release ownership
 
-The public package remains SwiftPM-only. Its products require Apple frameworks,
-except `SpeechDetection` and `VoicePrints`, which also run on Linux. Hosted macOS tests and a
-generic iOS Release build cover the Apple platforms. `DictationLibrary`'s
+The public package remains SwiftPM-only. `SpeechKit`'s transcription,
+`SpeechDetection` and `VoicePrints` also run on Linux; recording, the archive and
+speaker recognition require Apple frameworks. Hosted macOS tests and a
+generic iOS Release build cover the Apple platforms, and the same tests run in
+Swift's Linux image. `DictationLibrary`'s
 generated Xcode scheme includes its `SpeechKit` dependency, so unsigned iOS
 builds of it, `SpeakerRecognition` and `SpeechDetection` cover all products without
-maintaining another project. The package has no external dependencies or
-lockfile. `.xcode-version` pins the Xcode for CI and `just`. Every push to
-`main` finishes its CI, because a release tag may name any pushed commit.
+maintaining another project. The package has no
+lockfile, and on Apple platforms no external dependencies. `.xcode-version`
+pins the Xcode for CI and `just`. Every push to `main` finishes its CI, because a release tag may name any pushed commit.
+
+On Linux, `URLSession` never answers a WebSocket upgrade, and packages built on
+SwiftNIO's own client drop the status and headers of a refused one, which the
+relay contract needs. `SpeechKit` therefore has its own small client on SwiftNIO in
+`Shared/Linux`, behind the same internal type as Apple's. The manifest adds
+SwiftNIO and leaves out the files that need Apple frameworks only when it is read
+on Linux, so an app's resolved packages stay what they were. Sources choose a
+platform by file; a condition inside a file only imports `FoundationNetworking`
+or replaces one setting or type. Files in `Shared/Linux` keep names of their own,
+because SwiftPM compares names before it excludes files.
 
 CI owns all compilation and offline tests. The tests, the iOS build and the
 packaged command share no output, so they run as parallel jobs and the run passes
@@ -126,10 +138,12 @@ release overtaken during its wait can still publish without replacing a newer
 release. It publishes the tag annotation verbatim as the release notes.
 
 Libraries are distributed as source. The `speechkit` command is the only binary.
-CI and an unprivileged release job build it with `scripts/package-command`, which
+CI and unprivileged release jobs build it for macOS and Linux with
+`scripts/package-command`, which
 deletes the build and then runs the unpacked archive through a symbolic link,
 because the detector's weights are a resource beside the executable and SwiftPM
-otherwise falls back to the build directory. Tags remain immutable, and consumers control their
+otherwise falls back to the build directory. On Linux it carries the Swift
+runtime, so the host needs no toolchain. Tags remain immutable, and consumers control their
 pins; a library release neither upgrades nor deploys a consuming app.
 
 ## Account continuity

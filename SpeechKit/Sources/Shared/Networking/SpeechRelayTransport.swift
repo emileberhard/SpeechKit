@@ -1,16 +1,14 @@
+#if os(Linux)
+public enum SpeechRelayTransport: Sendable, Equatable {}
+#else
 import Foundation
 import Synchronization
 
 public final class SpeechRelayTransport: Sendable, Equatable {
-    enum SessionKind: Sendable {
-        case realtime
-        case batch
-    }
-
     private let configure: @Sendable (URLSessionConfiguration) -> Void
     private let trust: ServerTrust
     private let uploadLog: (@Sendable (String) -> Void)?
-    private let sessions = Mutex<[SessionKind: URLSession]>([:])
+    private let sessions = Mutex<[SpeechKitURLSessionFactory.SessionKind: URLSession]>([:])
 
     public init(
         configure: @escaping @Sendable (URLSessionConfiguration) -> Void,
@@ -32,7 +30,7 @@ public final class SpeechRelayTransport: Sendable, Equatable {
         lhs === rhs
     }
 
-    func session(_ kind: SessionKind, configuration: @Sendable () -> URLSessionConfiguration) -> URLSession {
+    func session(_ kind: SpeechKitURLSessionFactory.SessionKind, configuration: @Sendable () -> URLSessionConfiguration) -> URLSession {
         sessions.withLock { sessions in
             if let session = sessions[kind] { return session }
             let session = URLSession(configuration: prepared(configuration()), delegate: trust, delegateQueue: nil)
@@ -82,3 +80,4 @@ public final class SpeechRelayTransport: Sendable, Equatable {
         }
     }
 }
+#endif

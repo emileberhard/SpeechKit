@@ -57,19 +57,29 @@ jobs:
 
   command:
     needs: admit
-    runs-on: xcode-27
+    strategy:
+      matrix:
+        include:
+          - platform: macos-arm64
+            runner: xcode-27
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+            container: swift:6.4.4-trixie@sha256:3c0599b4618b541167e27ac00aa9ad3de38e5354d272d8f32db130606ec31064
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - run: scripts/select-xcode
-      - run: scripts/package-command "$RUNNER_TEMP/speechkit-$GITHUB_REF_NAME-macos-arm64.tar.gz"
+      - if: runner.os == 'macOS'
+        run: scripts/select-xcode
+      - run: scripts/package-command "speechkit-${{ github.ref_name }}-${{ matrix.platform }}.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: speechkit-macos-arm64
-          path: ${{ runner.temp }}/speechkit-*.tar.gz
+          name: speechkit-${{ matrix.platform }}
+          path: speechkit-*.tar.gz
           if-no-files-found: error
           retention-days: 1
 

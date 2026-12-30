@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 public actor ElevenLabsRealtimeSession: RealtimeTranscriptionSession {
     public nonisolated var sampleRate: Int { configuration.sampleRate }

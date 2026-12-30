@@ -31,15 +31,35 @@ jobs:
       - run: swift test --jobs 4
 
   command:
-    runs-on: xcode-27
+    strategy:
+      matrix:
+        include:
+          - runner: xcode-27
+          - runner: ubuntu-24.04
+            container: swift:6.4.4-trixie@sha256:3c0599b4618b541167e27ac00aa9ad3de38e5354d272d8f32db130606ec31064
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - run: scripts/select-xcode
-      - run: scripts/package-command "$RUNNER_TEMP/speechkit.tar.gz"
+      - if: runner.os == 'macOS'
+        run: scripts/select-xcode
+      - run: scripts/package-command speechkit.tar.gz
+
+  linux:
+    runs-on: ubuntu-24.04
+    container: swift:6.4.4-trixie@sha256:3c0599b4618b541167e27ac00aa9ad3de38e5354d272d8f32db130606ec31064
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - run: apt-get update && apt-get install --yes --no-install-recommends ffmpeg
+      - run: swift test
 
   ios:
     runs-on: xcode-27
