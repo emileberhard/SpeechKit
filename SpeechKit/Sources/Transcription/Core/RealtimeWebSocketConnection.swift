@@ -134,6 +134,7 @@ actor RealtimeWebSocketConnection<Event: Sendable> {
         guard let task = socket?.task else { throw notConnectedError }
         do {
             try await withTaskCancellationHandler {
+                try Task.checkCancellation()
                 try await operation(self)
             } onCancel: {
                 Task { await close(task, code: .goingAway) }
@@ -166,6 +167,7 @@ actor RealtimeWebSocketConnection<Event: Sendable> {
     }
 
     func send(_ message: URLSessionWebSocketTask.Message) async throws {
+        try Task.checkCancellation()
         guard let task = socket?.task else { throw notConnectedError }
         do {
             try await task.send(message)

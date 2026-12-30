@@ -144,6 +144,30 @@ struct MAIRealtimeTests {
         #expect(connections.withLock { $0 } == 1)
     }
 
+    @Test func soundOfferedByACancelledTaskIsNeverSent() async throws {
+        let heard = Mutex<[String]>([])
+        let (left, didLeave) = AsyncStream<Void>.makeStream()
+        let server = try TestServer { connection in
+            connection.write(WebSocketBytes.upgrade(for: connection.readRequest()))
+            _ = connection.readText()
+            connection.write(WebSocketBytes.text(#"{"type":"session.updated"}"#))
+            while let text = connection.readText() { heard.withLock { $0.append(text) } }
+            didLeave.finish()
+        }
+        defer { server.stop() }
+        let session = try Self.session(server)
+        let events = try await session.connect()
+        try await session.waitUntilReady()
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await session.sendAudioChunk(Data(count: 24))
+        }
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+        for try await _ in events {}
+        for await _ in left {}
+        #expect(heard.withLock { $0 } == [])
+    }
+
     private static func session(_ server: TestServer) throws -> MAIRealtimeSession {
         let router = try LLMRouter(origin: URL(string: "http://127.0.0.1:\(server.port)")!, key: "llmr_test")
         return MAIRealtimeSession(configuration: .init(access: .router(router), language: "sv"))
