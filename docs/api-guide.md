@@ -879,6 +879,37 @@ catalog or file access:
 SPEECHKIT_BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter ReplicaBenchmark
 ```
 
+## Timed transcripts
+
+`transcribeTimed` on `AzureSpeechTranscriptionProvider` and
+`ElevenLabsTranscriptionProvider` returns the text with speakers and word times.
+Use it for files. It waits up to five minutes for an answer and repeats a request
+the provider refused as busy:
+
+```swift
+let transcript = try await provider.transcribeTimed(request)
+print(transcript.result.text)
+for turn in transcript.turns {
+    print(turn.speaker ?? -1, turn.range.lowerBound, turn.text, turn.words.count)
+}
+```
+
+A speaker number identifies a voice within one request only. Speaker, words and
+their times can be missing; `result.text` is always the whole transcript. With
+ElevenLabs a turn ends when the speaker changes, so one voice gives one long turn.
+
+## The speechkit command
+
+Each release has an archive for macOS on Apple silicon with the `speechkit` command.
+Keep the executable and its resource bundle together. `speechkit --help` documents
+the options, the JSON and the exit statuses.
+
+```bash
+export SPEECHKIT_ROUTER_URL=https://router.example.com SPEECHKIT_ROUTER_KEY=…
+speechkit transcribe interview.mp4 --provider azure --language sv --term Kajsa
+ffmpeg -v error -i talk.m4a -ac 1 -ar 16000 -f s16le - | speechkit detect
+```
+
 ## Optional speech detection
 
 Add the `SpeechDetection` product to tell speech from other sound. Create one

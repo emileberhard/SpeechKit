@@ -114,19 +114,22 @@ maintaining another project. The package has no external dependencies or
 lockfile. `.xcode-version` pins the Xcode for CI and `just`. Every push to
 `main` finishes its CI, because a release tag may name any pushed commit.
 
-CI owns all compilation and offline tests. The tests and the iOS build share no
-output, so they run as parallel jobs and the run passes only when both do. Tag admission validates a plain,
+CI owns all compilation and offline tests. The tests, the iOS build and the
+packaged command share no output, so they run as parallel jobs and the run passes
+only when all do. Tag admission validates a plain,
 annotated, newest SemVer on the default branch, then waits for that commit's
-push CI rather than rebuilding it. Only the downstream Ubuntu source publisher
+push CI rather than rebuilding it. Only the downstream Ubuntu publisher
 gets a write token; it checks out and executes no package code. This replaces a
 macOS release job that ran the tests again with release credentials. The
 publisher reads the current tags before setting GitHub Latest, so an admitted
 release overtaken during its wait can still publish without replacing a newer
 release. It publishes the tag annotation verbatim as the release notes.
 
-This assumes source distribution remains the only release artifact. Adding a
-binary product would require CI and an unprivileged build stage to prove that
-artifact before publication. Tags remain immutable, and consumers control their
+Libraries are distributed as source. The `speechkit` command is the only binary.
+CI and an unprivileged release job build it with `scripts/package-command`, which
+deletes the build and then runs the unpacked archive through a symbolic link,
+because the detector's weights are a resource beside the executable and SwiftPM
+otherwise falls back to the build directory. Tags remain immutable, and consumers control their
 pins; a library release neither upgrades nor deploys a consuming app.
 
 ## Account continuity
@@ -291,6 +294,31 @@ works after first unlock with the device locked; both group members can read
 the copy then. Assumptions that would change this: a Mac group or a second
 writer would need writer arbitration, and a group shared by more than two apps
 would need per-member consent.
+
+## Timed transcripts and the command
+
+Scripts, services in other languages and agents need what the dictation API leaves
+out: who said what, and when. `transcribeTimed` on the Azure Speech and ElevenLabs
+adapters returns the ordinary `TranscriptionResult` with turns, each with the
+provider's own time range, an optional speaker and its words. It accepts replies
+that the decoder behind `transcribeSpeakers` refuses, such as a turn without a
+speaker, because a transcript loses nothing by keeping them, while the voice filter
+would drop somebody's words. The methods share no protocol until a caller needs to
+treat providers alike.
+
+Nobody waits at a keyboard for a file, so these requests allow five minutes for an
+answer. An hour of audio took 14 s with Azure on 2026-12-30, and ten minutes took
+10 s with ElevenLabs. A status that says the provider is busy or failed is retried
+four times, after `Retry-After` when present and not above a minute.
+
+`speechkit` is an executable target on top of the libraries, with no dependency of
+its own. Two commands with a few options did not justify an argument parser that
+every consumer of the package would resolve, or a nested package with its own
+manifest. `ffmpeg` decodes every input to 16 kHz mono, which covers video and Linux,
+and the audio travels as WAV: MAI-Transcribe answers HTTP 500 to FLAC written to a
+pipe, whose header has no length. The provider is a required option because it decides
+who receives the sound and which account pays. `detect` prints probabilities and
+leaves thresholds, gain and pauses to its caller, like the library.
 
 ## Speech detection
 

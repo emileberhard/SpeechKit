@@ -133,6 +133,40 @@ enum AzureSpeechAPI {
         }
     }
 
+    struct TimedResponse: Decodable {
+        struct Phrase: Decodable {
+            struct Word: Decodable {
+                let text: String
+                let offsetMilliseconds: Int64
+                let durationMilliseconds: Int64
+            }
+            let speaker: Int?
+            let text: String
+            let offsetMilliseconds: Int64
+            let durationMilliseconds: Int64
+            let words: [Word]?
+        }
+        let phrases: [Phrase]
+
+        var turns: [TimedTranscript.Turn] {
+            phrases.map { phrase in
+                TimedTranscript.Turn(
+                    speaker: phrase.speaker,
+                    range: Self.range(phrase.offsetMilliseconds, phrase.durationMilliseconds),
+                    text: phrase.text,
+                    words: (phrase.words ?? []).map {
+                        TimedTranscript.Word(text: $0.text, range: Self.range($0.offsetMilliseconds, $0.durationMilliseconds))
+                    }
+                )
+            }
+        }
+
+        private static func range(_ offset: Int64, _ duration: Int64) -> Range<Duration> {
+            let start = Duration.milliseconds(offset)
+            return start..<start + .milliseconds(max(0, duration))
+        }
+    }
+
     static func speakerDefinition(
         configuration: AzureSpeechProviderConfiguration,
         request: ProgressiveTranscriptionRequest
