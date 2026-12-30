@@ -387,6 +387,10 @@ struct VoiceProfileTests {
 }
 
 extension VoiceHistoryRecording {
+    fileprivate init(startedAt: Date, finishedAt: Date, transcript: String = "Synthetic.", pcm16: @escaping @Sendable () async throws -> Data) {
+        self.init(startedAt: startedAt, finishedAt: finishedAt, transcripts: [transcript], linesAreSpeakerTurns: true, pcm16: pcm16)
+    }
+
     fileprivate static func unavailable(startedAt: Date) -> Self {
         Self(startedAt: startedAt, finishedAt: startedAt + 30) { throw CocoaError(.fileNoSuchFile) }
     }
@@ -400,11 +404,12 @@ extension VoiceHistoryRecording {
 struct VoiceHistoryTests {
     private static let start = Date(timeIntervalSinceReferenceDate: 1_000)
 
-    private func recording(_ names: [String], at offset: TimeInterval, seconds: TimeInterval = 30) throws -> VoiceHistoryRecording {
+    private func recording(_ names: [String], at offset: TimeInterval, seconds: TimeInterval = 30,
+                           transcript: String = "Synthetic.") throws -> VoiceHistoryRecording {
         var samples: [Float] = []
         for name in names { samples += try SpeakerFixtures.speech(name) + SpeakerFixtures.silence }
         let pcm = SpeakerFixtures.pcm16(samples)
-        return VoiceHistoryRecording(startedAt: Self.start + offset, finishedAt: Self.start + offset + seconds) { pcm }
+        return VoiceHistoryRecording(startedAt: Self.start + offset, finishedAt: Self.start + offset + seconds, transcript: transcript) { pcm }
     }
 
     private func store() -> (VoiceProfileStore, URL) {
@@ -422,6 +427,8 @@ struct VoiceHistoryTests {
             .unavailable(startedAt: Self.start + 560),
             try recording(["en-short-long-rushed"], at: 570, seconds: 200),
             try recording(["en-short-long-rushed"], at: 580, seconds: 4),
+            try recording(["en-short-long-rushed"], at: 590, transcript: "One voice.\nAnother voice."),
+            try recording(["en-short-long-rushed"], at: 600, transcript: "[music]"),
         ]
 
         let history = try #require(try await store.learn(from: mine + others))
@@ -435,15 +442,32 @@ struct VoiceHistoryTests {
         #expect(try await store.learn(from: mine) == nil)
     }
 
-    @Test func aFruitlessSearchRepeatsOnlyWhenTheLibraryHasDoubled() async throws {
+    @Test func unavailableRecordingsCountAgainstTheVoiceUntilTheyAreHeard() async throws {
+        let (store, directory) = store()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let older = try (0..<5).map { try recording(["en-short-long-rushed"], at: Double($0) * 100) }
+        let newer = try (5..<15).map { try recording(["en-teen-note"], at: Double($0) * 100) }
+        let missing = (12..<15).map { VoiceHistoryRecording.unavailable(startedAt: Self.start + Double($0) * 100) }
+
+        let partial = try #require(try await store.learn(from: older + newer.prefix(7) + missing))
+        #expect(partial.learned == 12 && partial.unavailable == 3)
+        #expect(try await !store.profile().isTrusted)
+
+        _ = try await store.learn(from: older + newer)
+        let profile = try await store.profile()
+        let voice = try #require(profile.trustedMean)
+        #expect(voice.similarity(to: profile.samples[14]) > 0.9 && voice.similarity(to: profile.samples[0]) < 0.5)
+    }
+
+    @Test func aFruitlessSearchRepeatsAfterFiveMoreRecordings() async throws {
         let (store, directory) = store()
         defer { try? FileManager.default.removeItem(at: directory) }
         try await store.learn(axis(1), startedAt: .now)
-        let quiet = (0..<12).map { VoiceHistoryRecording.quiet(startedAt: Self.start + Double($0) * 100) }
+        let quiet = [.unavailable(startedAt: Self.start)] + (1..<12).map { VoiceHistoryRecording.quiet(startedAt: Self.start + Double($0) * 100) }
         #expect(try await store.learn(from: Array(quiet.prefix(4))) == nil)
         #expect(try await store.learn(from: Array(quiet.prefix(6)))?.checked == 6)
-        #expect(try await store.learn(from: Array(quiet.prefix(11))) == nil)
-        #expect(try await VoiceProfileStore(accountDirectory: directory).learn(from: quiet)?.checked == 12)
+        #expect(try await store.learn(from: Array(quiet.prefix(10))) == nil)
+        #expect(try await VoiceProfileStore(accountDirectory: directory).learn(from: Array(quiet.prefix(11)))?.checked == 11)
         #expect(try await store.profile().samples == [axis(1)])
     }
 
@@ -453,8 +477,9 @@ struct VoiceHistoryTests {
         let offline = (0..<6).map { VoiceHistoryRecording.unavailable(startedAt: Self.start + Double($0) * 100) }
         for _ in 0..<2 {
             let history = try #require(try await store.learn(from: offline))
-            #expect(history.checked == 3 && history.unavailable == 3)
+            #expect(history.checked == 6 && history.unavailable == 6 && !history.isComplete)
         }
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
     }
 
     @Test func aForgetDuringTheSearchDiscardsWhatItHeard() async throws {

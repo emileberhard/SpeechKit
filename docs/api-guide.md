@@ -918,11 +918,15 @@ eligible samples. Read the profile again to observe subsequent learning.
 `forget(learnedBefore:)` fences earlier checks and learning.
 
 `learn(from:)` teaches an untrusted profile from earlier recordings. Pass every
-finished recording that has words, wherever its audio is:
-`VoiceHistoryRecording(startedAt:finishedAt:pcm16:)` takes a closure that returns
-16 kHz mono PCM16 and may download. Call it whenever the library has caught up;
-it returns `nil` when there is nothing to do, including for a trusted profile,
-and otherwise a `VoiceHistory` with `checked`, `learned` and `unavailable` counts.
+finished recording that has words, wherever its audio is, once the library's
+index has caught up:
+`VoiceHistoryRecording(startedAt:finishedAt:transcripts:linesAreSpeakerTurns:pcm16:)`
+takes every unfiltered transcript of the recording and a closure that returns
+16 kHz mono PCM16 and may download. It returns `nil` when there is nothing to do,
+including for a trusted profile, and otherwise a `VoiceHistory` with `checked`,
+`learned` and `unavailable` counts. Leave out recordings from which a voice was
+removed. While the profile is untrusted, call again now and then: the store
+decides when new or previously unavailable recordings justify another search.
 A profile learned by an earlier model is discarded when it is read, so this call
 is also what restores the user's voice after an update.
 

@@ -175,7 +175,9 @@ separation.
 43 ms at p95, so continuous capture costs about 4% of one core, and a label at
 most 0.13 s. The first prediction takes 48 ms and loading 276 ms, both hidden
 behind the first seconds of speech. The model adds 26 MB to a keyboard extension
-and 39 MB to an app at peak.
+and 39 MB to an app at peak. Two checks in a row of 599 s each, with labels, peak
+at 39 MB in a bare keyboard extension that uses 8 MB itself and may use 77 MB.
+The peak comes from loading the model, before audio accumulates.
 
 ### Labelled reply times, 2026-11-11
 
@@ -305,18 +307,23 @@ keeping both models to translate would double the download. The voice returns
 from history instead.
 
 **Learning from history.** While a profile is untrusted, `learn(from:)` can
-search the user's recordings of 5–120 seconds since any forget date, newest
+search the user's recordings of 5–120 seconds since any forget date whose
+transcripts live learning would also accept, newest
 first, until it has 24 samples or has heard 100 recordings. If those samples are
 trusted on their own, they replace the window; otherwise it stays as it was.
 Replacing instead of merging means a dictation cannot vote twice, once live and
 once from history, and it needs no record of what live learning already used.
+Recordings that could not be read count against the voice: a majority must hold
+even if every one of them were someone else. A search cut short by a lost
+connection therefore cannot settle on a voice from the readable half.
 
 A search costs up to a minute or two of one core on a phone, so a fruitless one
 is remembered with the number of recordings it could choose from, and repeats
-only when that number has doubled. That also covers a library still arriving
-from iCloud. Three unavailable recordings in a row end the search without that
-mark, because the device is probably offline. Cancellation, a retired store and a
-forget date that arrives meanwhile discard what was heard.
+after five more. It is not remembered when enough recordings were unavailable that
+hearing them could have made the voice trusted. The host can therefore call as
+often as it likes until the profile is trusted.
+Cancellation, a retired store and a forget date that arrives meanwhile discard
+what was heard.
 
 Alternatives rejected: running once per profile, which leaves the user
 unrecognized for good when the library had not arrived yet; and spreading the

@@ -27,6 +27,8 @@ nonisolated public struct OwnVoice: Sendable {
 
     public var isTrusted: Bool { embedding != nil }
 
+    var canLearn: Bool { lesson != nil }
+
     var isCurrent: Bool { lesson.map { $0.store.isCurrent(startedAt: $0.startedAt) } ?? true }
 
     @concurrent func learn(from recording: VoiceRecording) async throws {

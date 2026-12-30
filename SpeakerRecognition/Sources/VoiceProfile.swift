@@ -26,8 +26,10 @@ nonisolated public struct VoiceProfile: Codable, Equatable, Sendable {
 
     var learnedSince: Date { historySince ?? createdAt }
 
-    var trustedMean: SpeakerEmbedding? {
-        let required = max(Self.minimumSupport, samples.count / 2 + 1)
+    var trustedMean: SpeakerEmbedding? { trustedMean(among: samples.count) }
+
+    private func trustedMean(among recordings: Int) -> SpeakerEmbedding? {
+        let required = max(Self.minimumSupport, recordings / 2 + 1)
         guard samples.count >= required else { return nil }
         let majority = samples.map { sample in
             (sample: sample, support: samples.count { sample.similarity(to: $0) >= Self.agreementThreshold })
@@ -45,11 +47,11 @@ nonisolated public struct VoiceProfile: Codable, Equatable, Sendable {
         samples = Array((samples + [sample]).suffix(Self.capacity))
     }
 
-    mutating func adopt(_ history: [VoiceHistory.Sample]) {
+    mutating func adopt(_ history: [VoiceHistory.Sample], unavailable: Int) {
         var rebuilt = self
         rebuilt.samples = history.map(\.embedding)
         rebuilt.historySince = history.map(\.startedAt).min()
-        if rebuilt.isTrusted { self = rebuilt }
+        if rebuilt.trustedMean(among: history.count + unavailable) != nil { self = rebuilt }
     }
 
     mutating func searched(_ recordings: Int) {
@@ -92,14 +94,17 @@ public actor VoiceProfileStore {
         let profile = try loaded()
         guard !profile.isTrusted else { return nil }
         let eligible = recordings.filter { $0.isEligible && isCurrent(startedAt: $0.startedAt) }
-        guard eligible.count >= max(VoiceProfile.minimumSupport, 2 * (profile.searchedRecordings ?? 0)) else { return nil }
+        guard eligible.count >= (profile.searchedRecordings ?? 0) + VoiceProfile.minimumSupport else { return nil }
         let history = try await VoiceHistory.search(eligible) { self.isCurrent(startedAt: $0) }
-        var current = try loaded()
-        guard !current.isTrusted else { return nil }
-        current.adopt(history.samples.filter { isCurrent(startedAt: $0.startedAt) })
+        let unchanged = try loaded()
+        guard !unchanged.isTrusted, unchanged.createdAt == profile.createdAt else { return nil }
+        var current = unchanged
+        current.adopt(history.samples.filter { isCurrent(startedAt: $0.startedAt) }, unavailable: history.unavailable)
         if history.isComplete { current.searched(eligible.count { isCurrent(startedAt: $0.startedAt) }) }
-        try write(current)
-        cached = current
+        if current != unchanged {
+            try write(current)
+            cached = current
+        }
         return history
     }
 

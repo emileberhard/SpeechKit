@@ -4,11 +4,9 @@
 # dependencies = [
 #   "coremltools==9.0",
 #   "numpy==2.2.6",
-#   "scikit-learn==1.9.1",
 #   "soundfile==0.13.1",
 #   "scipy==1.15.3",
 #   "torch==2.7.1",
-#   "torchaudio==2.7.1",
 # ]
 # [tool.uv]
 # exclude-newer = "2026-11-05T12:00:00Z"

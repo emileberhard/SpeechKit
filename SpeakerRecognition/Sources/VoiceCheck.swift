@@ -338,7 +338,7 @@ public actor VoiceCheck {
         let result = delivery.result
         recording = nil
         state = .delivered(result)
-        if delivery.learns {
+        if delivery.learns, voice.canLearn {
             learning = Task { [self] in
                 defer { learning = nil }
                 do {
