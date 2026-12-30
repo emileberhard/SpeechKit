@@ -121,6 +121,10 @@ extension LLMRouter {
         try relay(path: "/vendors/azure-speech")
     }
 
+    func maiRelay() throws -> SpeechRelay {
+        try relay(path: "/vendors/azure-mai")
+    }
+
     private func relay(path: String) throws -> SpeechRelay {
         guard var components = URLComponents(url: origin, resolvingAgainstBaseURL: false) else {
             throw SpeechKitError.invalidRequest("Could not build the llm-router URL")
@@ -188,6 +192,13 @@ extension SpeechProviderAccess {
     func azureSpeechRelay() throws -> SpeechRelay {
         switch self {
         case .router(let router): try router.azureSpeechRelay()
+        case .relay(let relay): relay
+        }
+    }
+
+    func maiRelay() throws -> SpeechRelay {
+        switch self {
+        case .router(let router): try router.maiRelay()
         case .relay(let relay): relay
         }
     }

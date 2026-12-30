@@ -144,6 +144,7 @@ sessions:
 | `api.assemblyai.com` | `/vendors/assemblyai/...` |
 | `streaming.assemblyai.com` | `/vendors/assemblyai-streaming/...` |
 | Azure Speech | `/vendors/azure-speech/...` |
+| MAI realtime | `/vendors/azure-mai/...` |
 
 These paths describe the requests the client makes. Check which routes and
 models your server enables before choosing a provider. The router replaces
@@ -717,6 +718,7 @@ do {
 - `ElevenLabsProviderConfiguration(access:)`
 - `GeminiProviderConfiguration(access:model:)`
 - `GeminiTranscribeProviderConfiguration(access:modelID:mode:)`
+- `MAIRealtimeSessionConfiguration(access:language:modelID:)`
 - `GeminiRealtimeSessionConfiguration(access:modelID:customVocabulary:languageHints:mode:)`
 - `ElevenLabsRealtimeSessionConfiguration(access:keyterms:languageHints:sampleRate:includeTimestamps:commitStrategy:)`
 - `OpenAIRealtimeSessionConfiguration(access:modelID:customVocabulary:languageHints:sampleRate:turnDetection:transcriptionDelay:noiseReduction:)`
@@ -825,6 +827,35 @@ Realtime vocabulary support mirrors each provider's API: OpenAI sends the
 dictionary as transcription prompt context for realtime transcription models
 that support prompts, while ElevenLabs sends compatible terms through the
 realtime `keyterms` query parameter.
+
+### MAI
+
+`MAIRealtimeSession` streams to Microsoft's `mai-transcribe-2-streaming` and hands
+over what the model says as it says it, for apps that show words while a person
+still talks:
+
+```swift
+let session = MAIRealtimeSession(configuration: .init(access: .router(router), language: "sv"))
+let events = try await session.connect()
+// Stream PCM16 mono chunks at MAIRealtimeSession.sampleRate with sendAudioChunk(_:).
+for try await event in events {
+    switch event {
+    case .finalized(let text): final += text
+    case .provisional(let text): ahead = text
+    case .completed: await session.disconnect()
+    }
+}
+```
+
+`.finalized` adds to what is certain. `.provisional` replaces the guess about
+everything after it, may repeat itself and is empty when there is nothing to guess.
+`requestCommit()` finishes the text; `.completed` follows once all of it has been
+delivered. The model detects no turns, so nothing is committed on its own, and an
+error from the service ends the events. The
+session sets no deadlines of its own. Cancelling a call that waits for the service
+closes the connection, so an app can put its own limit around any of them.
+
+It is not a `RealtimeTranscriptionSession`: that contract has no provisional text.
 
 ## Integration Tests
 
