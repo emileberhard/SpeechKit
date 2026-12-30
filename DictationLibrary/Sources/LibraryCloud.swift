@@ -8,7 +8,8 @@ package protocol LibraryRecordCloud: Sendable {
     func save(_ record: CKRecord) async throws
 }
 
-protocol LibraryCloud: LibraryRecordCloud {
+protocol LibraryCloud: Sendable {
+    func accountIdentifier() async throws -> String?
     func profile() async throws -> DictationProfile?
     func saveProfile(_ profile: DictationProfile) async throws
     func create(_ records: [CKRecord]) async throws
@@ -68,7 +69,7 @@ public enum DictationLibrarySchema {
     }
 
     package static func cloud(containerIdentifier: String) throws -> any LibraryRecordCloud {
-        try CloudKitLibraryCloud.bounded(containerIdentifier: containerIdentifier)
+        try CloudKitLibraryCloud.boundedRecords(containerIdentifier: containerIdentifier)
     }
 
     static func recordID(_ name: String) -> CKRecord.ID { CKRecord.ID(recordName: name, zoneID: zone) }
@@ -107,13 +108,17 @@ public enum DictationLibrarySchema {
     static func chunkName(_ id: UUID, index: Int) -> String { "original-\(id.uuidString)-\(index)" }
 }
 
-struct CloudKitLibraryCloud: LibraryCloud {
+struct CloudKitLibraryCloud: LibraryCloud, LibraryRecordCloud {
     static let recordsPerRequest = 200
 
     private let containerIdentifier: String
 
     static func bounded(containerIdentifier: String) throws -> BoundedCloud {
         BoundedCloud(cloud: try CloudKitLibraryCloud(containerIdentifier: containerIdentifier))
+    }
+
+    static func boundedRecords(containerIdentifier: String) throws -> BoundedRecordCloud {
+        BoundedRecordCloud(cloud: try CloudKitLibraryCloud(containerIdentifier: containerIdentifier))
     }
 
     private init(containerIdentifier: String) throws {
