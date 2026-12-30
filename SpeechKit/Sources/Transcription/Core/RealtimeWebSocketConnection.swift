@@ -1,5 +1,10 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if canImport(OSLog)
 import OSLog
+#endif
 
 enum RealtimeServerEvent: Sendable, Equatable {
     case ready
@@ -46,7 +51,7 @@ actor RealtimeWebSocketConnection<Event: Sendable> {
     private let pingInterval: Duration?
 
     private struct Socket {
-        let task: URLSessionWebSocketTask
+        let task: RealtimeWebSocketTask
         let events: AsyncThrowingStream<Event, Error>.Continuation
         let receiver: Task<Void, Never>
         let pinger: Task<Void, Never>?
@@ -94,7 +99,7 @@ actor RealtimeWebSocketConnection<Event: Sendable> {
     func connect(request: URLRequest, initialMessage: String? = nil) async throws -> AsyncThrowingStream<Event, Error> {
         guard socket == nil else { throw alreadyConnectedError }
 
-        let task = session.webSocketTask(with: request)
+        let task = session.startWebSocket(with: request)
         let (stream, events) = AsyncThrowingStream<Event, Error>.makeStream()
         events.onTermination = { [weak self] reason in
             guard case .cancelled = reason else { return }
@@ -110,7 +115,6 @@ actor RealtimeWebSocketConnection<Event: Sendable> {
                 Task { await ping(task, every: interval) }
             }
         )
-        task.resume()
         logger.info("Connecting \(self.providerName, privacy: .public) session to \(Self.logDescription(for: request.url), privacy: .public)")
         if let initialMessage {
             do {
@@ -167,7 +171,7 @@ actor RealtimeWebSocketConnection<Event: Sendable> {
     }
 
     private func close(
-        _ task: URLSessionWebSocketTask,
+        _ task: RealtimeWebSocketTask,
         code: URLSessionWebSocketTask.CloseCode,
         error: (any Error)? = nil
     ) {
@@ -182,7 +186,7 @@ actor RealtimeWebSocketConnection<Event: Sendable> {
         logger.info("Disconnected \(self.providerName, privacy: .public) session with code \(code.rawValue, privacy: .public)")
     }
 
-    private func receiveEvents(from task: URLSessionWebSocketTask) async {
+    private func receiveEvents(from task: RealtimeWebSocketTask) async {
         do {
             while !Task.isCancelled {
                 let message: URLSessionWebSocketTask.Message
@@ -209,7 +213,7 @@ actor RealtimeWebSocketConnection<Event: Sendable> {
         }
     }
 
-    private func ping(_ task: URLSessionWebSocketTask, every interval: Duration) async {
+    private func ping(_ task: RealtimeWebSocketTask, every interval: Duration) async {
         do {
             while !Task.isCancelled {
                 try await Task.sleep(for: interval)
@@ -238,7 +242,7 @@ actor RealtimeWebSocketConnection<Event: Sendable> {
         }
     }
 
-    private nonisolated func transportError(_ error: Error, task: URLSessionWebSocketTask) -> Error {
+    private nonisolated func transportError(_ error: Error, task: RealtimeWebSocketTask) -> Error {
         if error is CancellationError {
             return error
         }
@@ -246,10 +250,9 @@ actor RealtimeWebSocketConnection<Event: Sendable> {
             return relay?.rejection(in: response)
                 ?? SpeechKitError.webSocketHandshakeFailed(statusCode: response.statusCode)
         }
-        if task.closeCode != .invalid {
-            let reason = task.closeReason.flatMap { String(data: $0, encoding: .utf8) }
+        if let (code, reason) = task.closure {
             return relay?.rejection(closeReason: reason)
-                ?? SpeechKitError.webSocketClosed(code: task.closeCode.rawValue, reason: reason)
+                ?? SpeechKitError.webSocketClosed(code: code, reason: reason)
         }
         return error
     }

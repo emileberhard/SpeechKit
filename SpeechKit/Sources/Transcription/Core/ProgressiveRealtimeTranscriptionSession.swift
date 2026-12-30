@@ -1,0 +1,88 @@
+import Foundation
+
+public actor ProgressiveRealtimeTranscriptionSession: RealtimeTranscriptionSession {
+    public nonisolated let sampleRate: Int
+    private let provider: any ProgressiveTranscriptionProvider
+    private let request: ProgressiveTranscriptionRequest
+    private var state = State.idle
+
+    private enum State {
+        case idle
+        case claimed
+        case connected(
+            ProgressiveTranscriptionSession,
+            AsyncThrowingStream<RealtimeTranscriptionEvent, Error>.Continuation,
+            finish: Task<Void, Never>?
+        )
+        case disconnected
+    }
+
+    public init(provider: any ProgressiveTranscriptionProvider, request: ProgressiveTranscriptionRequest) {
+        self.provider = provider
+        self.request = request
+        self.sampleRate = provider.progressiveSampleRate
+    }
+
+    public nonisolated var finalizationTimeout: Duration { .seconds(8) }
+
+    public func connectTranscription() async throws -> AsyncThrowingStream<RealtimeTranscriptionEvent, Error> {
+        if case .disconnected = state { throw CancellationError() }
+        guard case .idle = state else { throw ProgressiveTranscriptionError.alreadyFinished }
+        state = .claimed
+        let session = try await provider.startProgressiveTranscription(request)
+        guard case .claimed = state, !Task.isCancelled else {
+            await session.cancel()
+            throw CancellationError()
+        }
+        let events = AsyncThrowingStream<RealtimeTranscriptionEvent, Error>.makeStream(
+            bufferingPolicy: .bufferingOldest(2)
+        )
+        state = .connected(session, events.continuation, finish: nil)
+        return events.stream
+    }
+
+    public func sendAudioChunk(_ audioData: Data) async throws {
+        guard case .connected(let upload, let events, _) = state else { throw CancellationError() }
+        do {
+            try await upload.appendAudio(audioData)
+        } catch {
+            events.finish(throwing: error)
+            throw error
+        }
+    }
+
+    public func requestCommit() throws {
+        guard case .connected(let upload, let events, let finish) = state else { throw CancellationError() }
+        guard finish == nil else { throw ProgressiveTranscriptionError.alreadyFinished }
+        let task = Task { [weak self] in
+            let result = await Result { try await upload.finish() }
+            await self?.complete(result)
+        }
+        state = .connected(upload, events, finish: task)
+    }
+
+    public func disconnect() async {
+        switch state {
+        case .idle, .claimed:
+            state = .disconnected
+        case .connected(let upload, let events, let finish):
+            state = .disconnected
+            events.finish()
+            finish?.cancel()
+            await upload.cancel()
+        case .disconnected:
+            return
+        }
+    }
+
+    private func complete(_ result: Result<TranscriptionResult, Error>) {
+        guard case .connected(_, let events, _) = state else { return }
+        switch result {
+        case .success(let transcript):
+            events.yield(.committedTranscript(transcript.text))
+            events.yield(.finalizationCompleted)
+        case .failure(let error):
+            events.finish(throwing: error)
+        }
+    }
+}

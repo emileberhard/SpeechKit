@@ -1,5 +1,10 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if canImport(OSLog)
 import OSLog
+#endif
 
 public actor GeminiRealtimeSession {
     private let logger = Logger(subsystem: "SpeechKit", category: "GeminiRealtimeSession")

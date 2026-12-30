@@ -9,22 +9,6 @@ public protocol ProgressiveTranscriptionProvider: TranscriptionProvider {
     ) async throws -> ProgressiveTranscriptionSession
 }
 
-public struct ProgressiveTranscriptionRequest: Sendable {
-    public let languageHints: [String]
-    public let customVocabulary: [String]
-    public let instructions: String?
-
-    public init(
-        languageHints: [String] = [],
-        customVocabulary: [String] = [],
-        instructions: String? = nil
-    ) {
-        self.languageHints = languageHints
-        self.customVocabulary = customVocabulary
-        self.instructions = instructions
-    }
-}
-
 /// Call appendAudio in capture order, then finish once. Network buffering is
 /// bounded by the audio spanning the session configuration's request timeout,
 /// so a stalled connection outlasts it no longer than URLSession would; overflow

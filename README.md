@@ -1,6 +1,6 @@
 # SpeechKit
 
-Swift speech input for iOS and macOS. `SpeechKit` provides batch and realtime
+Swift speech input for iOS, macOS and Linux servers. `SpeechKit` provides batch and realtime
 transcription and crash-safe recording.
 The optional `DictationLibrary` product adds an account-fenced CloudKit archive.
 The optional `SpeakerRecognition` product adds device-local speaker recognition.
@@ -9,7 +9,7 @@ The optional `VoicePrints` product holds the voice prints it works with.
 
 ## Install
 
-Requires Swift 6.4, iOS 26 or macOS 26. Add this Swift package, pinned to the
+Requires Swift 6.4, iOS 26, macOS 26 or Linux. Add this Swift package, pinned to the
 [latest release](https://github.com/emileberhard/SpeechKit/releases/latest):
 
 ```swift
@@ -19,7 +19,12 @@ Requires Swift 6.4, iOS 26 or macOS 26. Add this Swift package, pinned to the
 Link `SpeechKit`, `DictationLibrary` for its archive, `SpeakerRecognition`
 for its on-device model and voice filtering, and `SpeechDetection` for its
 on-device speech detector.
-The package has no external package dependencies.
+On Linux, `SpeechKit` transcribes in batch and in realtime but does not record,
+and `SpeechDetection` and `VoicePrints` work as on Apple platforms. The other products need Apple
+frameworks.
+
+Apps for Apple platforms get no package dependencies. On Linux, where Foundation
+has no working WebSocket client, `SpeechKit` uses SwiftNIO.
 
 ## Use
 
@@ -60,7 +65,8 @@ just test
 
 `just` and hosted CI both build with the Xcode in `.xcode-version`; set
 `DEVELOPER_DIR` to that version if it is installed outside `/Applications`. CI
-runs the offline tests on macOS and builds all products for iOS.
+runs the offline tests on macOS and Linux and builds all products for iOS.
+`just test-linux` runs them in Swift's Linux image.
 
 An annotated `MAJOR.MINOR.PATCH` tag on `main`, higher than all previous
 version tags, waits for push CI to pass on the same commit, then publishes a

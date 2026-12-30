@@ -26,6 +26,17 @@ jobs:
       - run: scripts/check-speaker-model
       - run: swift test --jobs 4
 
+  linux:
+    runs-on: ubuntu-24.04
+    container: swift:6.4.4-trixie@sha256:3c0599b4618b541167e27ac00aa9ad3de38e5354d272d8f32db130606ec31064
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - run: swift test
+
   ios:
     runs-on: xcode-27
     timeout-minutes: 20

@@ -202,6 +202,21 @@ The relay contract:
   `SpeechKitError.webSocketClosed(code:reason:)`, and HTTP failures as
   `SpeechKitError.httpFailure`.
 
+## Linux
+
+Batch transcription, `TranscriptionEngine`, `RealtimeDictation` and the realtime
+sessions of OpenAI, AssemblyAI, ElevenLabs and Gemini work on Linux as described
+here. These parts are for Apple platforms only: `DictationRecordingStore`,
+progressive upload, compressing PCM16 to FLAC or M4A, and `SpeechRelayTransport`.
+The relay and router must therefore have a certificate the system trusts, or be
+reached over `http`. A saved Azure recording uploads without the stall limit and
+never calls `uploadFinished`; the request timeout still ends it.
+
+Resolving on Linux adds `swift-nio` and `swift-nio-ssl` to `Package.resolved`,
+resolving on a Mac leaves them out. A package that is built on both and commits
+that file should list the two itself, at the versions in SpeechKit's manifest;
+then both platforms resolve the same.
+
 ## Quick Start
 
 ```swift
