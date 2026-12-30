@@ -6,6 +6,8 @@ The optional `DictationLibrary` product adds an account-fenced CloudKit archive.
 The optional `SpeakerRecognition` product adds device-local speaker recognition.
 The optional `SpeechDetection` product tells speech from other sound, on device.
 The optional `VoicePrints` product holds the voice prints it works with.
+The `speechkit` command gives scripts and other languages the same transcription
+and detection.
 
 ## Install
 
@@ -40,6 +42,13 @@ let provider = OpenAITranscriptionProvider(configuration: try .init(access: acce
 let result = try await TranscriptionEngine(provider: provider).transcribe(request)
 ```
 
+From a script, use the `speechkit` command attached to each release. It needs
+`ffmpeg` to read files:
+
+```bash
+speechkit transcribe talk.m4a --provider elevenlabs | jq -r .text
+```
+
 The [API guide](docs/api-guide.md) covers recording, provider options, realtime
 finalization and archive recovery. Your app owns microphone permission,
 audio capture, credentials, retention, and user consent before a network request.
@@ -64,9 +73,10 @@ just test
 runs the offline tests on macOS and builds all products for iOS.
 
 An annotated `MAJOR.MINOR.PATCH` tag on `main`, higher than all previous
-version tags, waits for push CI to pass on the same commit, then publishes a
-source release. Its tag message becomes the release notes. Publication runs in
-a separate Ubuntu job with no package checkout or build. A release superseded
+version tags, waits for push CI to pass on the same commit, then publishes the
+release. Its tag message becomes the release notes. Publication runs in
+a separate Ubuntu job with no package checkout or build, which attaches the
+`speechkit` archive that an unprivileged job built and tried. A release superseded
 while waiting does not replace the newest release as GitHub's Latest.
 
 Default tests run offline. Live transcription tests are opt-in,

@@ -24,7 +24,22 @@ jobs:
       - run: scripts/select-xcode
       - run: swift --version
       - run: scripts/check-speaker-model
+      - run: brew install --quiet ffmpeg
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
       - run: swift test --jobs 4
+
+  command:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - run: scripts/select-xcode
+      - run: scripts/package-command "$RUNNER_TEMP/speechkit.tar.gz"
 
   ios:
     runs-on: xcode-27

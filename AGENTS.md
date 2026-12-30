@@ -1,8 +1,9 @@
 # SpeechKit
 
-A public SwiftPM library with six products: `SpeechKit` and the optional
+A public SwiftPM package: the `SpeechKit` library, the optional
 `DictationLibrary`, `SpeakerRecognition`, `VoiceLibrary`, `SpeechDetection` and
-`VoicePrints`. It targets iOS 26 and macOS 26 with Swift 6.4.
+`VoicePrints`, and the `speechkit` command for scripts and other languages. It
+targets iOS 26 and macOS 26 with Swift 6.4.
 
 Read the part of [docs/architecture.md](docs/architecture.md) or
 [docs/speaker-recognition.md](docs/speaker-recognition.md) that covers what you
@@ -21,6 +22,7 @@ the behavior.
 | `VoiceLibrary/Sources` | Sharing the learned voice through the dictation library's iCloud zone |
 | `SpeechDetection/Sources` | Whether a frame of audio is speech: Silero VAD's weights and their evaluation |
 | `VoicePrints/Sources` | What a voice print is and how two of the same model compare |
+| `SpeechKitCommand/Sources` | The `speechkit` command's options, file decoding and JSON; everything else belongs in a library product |
 
 Adapters own wire formats and limits; core APIs stay provider-neutral. Apps own
 settings, account isolation, directories, diagnostics and background time.
@@ -70,6 +72,11 @@ require the entry to survive before checking that its original is gone.
 - **The package decides what it can.** Sync, ownership, uploads, storage and retries
   need no host control. The only user decisions are `archiveEnabled`, Transcribe
   Again and restoring after an intentional iCloud deletion.
+- **A lost reply is never requested again.** `transcribeTimed` repeats a request only
+  after a status that says it failed, because the provider may already have done and
+  billed the work.
+- **The command's options and JSON are a contract with scripts.** Add fields; rename
+  or remove one only in a major version.
 - **`@concurrent` is deliberate.** Targets build with `NonisolatedNonsendingByDefault`,
   so mark any nonisolated async function whose CPU or file work grows with a payload.
 
