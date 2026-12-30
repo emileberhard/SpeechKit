@@ -29,15 +29,13 @@ public actor MAIRealtimeSession {
     }
 
     public func connect() async throws -> some AsyncSequence<MAIRealtimeEvent, any Error> & Sendable {
-        try await disconnectingWhenCancelled {
-            try await connection.connect(
-                request: request(), initialMessage: connection.encodeMessage(MAIRealtimeAPI.SessionUpdate(configuration))
-            ).compactMap(\.event)
-        }
+        try await connection.connect(
+            request: request(), initialMessage: connection.encodeMessage(MAIRealtimeAPI.SessionUpdate(configuration))
+        ).compactMap(\.event)
     }
 
     public func waitUntilReady() async throws {
-        try await disconnectingWhenCancelled { try await connection.waitUntilReady() }
+        try await connection.closingWhenCancelled { try await $0.waitUntilReady() }
     }
 
     public func sendAudioChunk(_ audioData: Data) async throws {
@@ -60,15 +58,10 @@ public actor MAIRealtimeSession {
     }
 
     private func send(_ payload: some Encodable & Sendable) async throws {
-        try await disconnectingWhenCancelled {
-            try await connection.waitUntilReady()
-            try await connection.send(connection.encodeMessage(payload))
-        }
-    }
-
-    private func disconnectingWhenCancelled<Value>(_ operation: () async throws -> Value) async throws -> Value {
-        try await withTaskCancellationHandler(operation: operation) {
-            Task { await connection.disconnect() }
+        let message = try connection.encodeMessage(payload)
+        try await connection.closingWhenCancelled {
+            try await $0.waitUntilReady()
+            try await $0.send(message)
         }
     }
 }

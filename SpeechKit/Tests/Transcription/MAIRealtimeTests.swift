@@ -120,6 +120,30 @@ struct MAIRealtimeTests {
         for await _ in left {}
     }
 
+    @Test func anAttemptCancelledBeforeItStartsReachesNobody() async throws {
+        let connections = Mutex(0)
+        let server = try TestServer { connection in
+            connections.withLock { $0 += 1 }
+            connection.write(WebSocketBytes.upgrade(for: connection.readRequest()))
+            _ = connection.readText()
+            connection.write(WebSocketBytes.text(#"{"type":"session.updated"}"#))
+            connection.readUntilClosed()
+        }
+        defer { server.stop() }
+        let session = try Self.session(server)
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            _ = try await session.connect()
+        }
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+
+        let events = try await session.connect()
+        try await session.waitUntilReady()
+        await session.disconnect()
+        for try await _ in events {}
+        #expect(connections.withLock { $0 } == 1)
+    }
+
     private static func session(_ server: TestServer) throws -> MAIRealtimeSession {
         let router = try LLMRouter(origin: URL(string: "http://127.0.0.1:\(server.port)")!, key: "llmr_test")
         return MAIRealtimeSession(configuration: .init(access: .router(router), language: "sv"))

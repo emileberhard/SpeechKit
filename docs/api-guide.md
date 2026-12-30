@@ -838,23 +838,32 @@ still talks:
 ```swift
 let session = MAIRealtimeSession(configuration: .init(access: .router(router), language: "sv"))
 let events = try await session.connect()
-// Stream PCM16 mono chunks at MAIRealtimeSession.sampleRate with sendAudioChunk(_:).
+async let sending: Void = {
+    for await chunk in microphone { try await session.sendAudioChunk(chunk) }
+    try await session.requestCommit()
+}()
 for try await event in events {
     switch event {
-    case .finalized(let text): final += text
+    case .finalized(let text): (final, ahead) = (final + text, "")
     case .provisional(let text): ahead = text
     case .completed: await session.disconnect()
     }
 }
+try await sending
 ```
 
-`.finalized` adds to what is certain. `.provisional` replaces the guess about
-everything after it, may repeat itself and is empty when there is nothing to guess.
+Chunks are PCM16 mono at `MAIRealtimeSession.sampleRate`, sent in order by one task.
+
+`.finalized` adds to what is certain and takes the place of the guess before it.
+`.provisional` replaces the guess about everything after what is certain, may repeat
+itself and is empty when there is nothing to guess.
 `requestCommit()` finishes the text; `.completed` follows once all of it has been
 delivered. The model detects no turns, so nothing is committed on its own, and an
 error from the service ends the events. The
 session sets no deadlines of its own. Cancelling a call that waits for the service
-closes the connection, so an app can put its own limit around any of them.
+closes the connection, so an app can put its own limit around any of them. So does
+cancelling whoever reads the events: to give up on a silent service, watch the time
+in a task beside the reader.
 
 It is not a `RealtimeTranscriptionSession`: that contract has no provisional text.
 

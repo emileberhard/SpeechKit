@@ -97,6 +97,7 @@ actor RealtimeWebSocketConnection<Event: Sendable> {
     }
 
     func connect(request: URLRequest, initialMessage: String? = nil) async throws -> AsyncThrowingStream<Event, Error> {
+        try Task.checkCancellation()
         guard socket == nil else { throw alreadyConnectedError }
 
         let task = session.startWebSocket(with: request)
@@ -118,13 +119,26 @@ actor RealtimeWebSocketConnection<Event: Sendable> {
         logger.info("Connecting \(self.providerName, privacy: .public) session to \(Self.logDescription(for: request.url), privacy: .public)")
         if let initialMessage {
             do {
-                try await send(initialMessage)
+                try await closingWhenCancelled { try await $0.send(initialMessage) }
             } catch {
                 close(task, code: .goingAway)
                 throw error
             }
         }
         return stream
+    }
+
+    func closingWhenCancelled(
+        _ operation: @Sendable (isolated RealtimeWebSocketConnection) async throws -> Void
+    ) async throws {
+        guard let task = socket?.task else { throw notConnectedError }
+        try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            try await operation(self)
+            try Task.checkCancellation()
+        } onCancel: {
+            Task { await close(task, code: .goingAway, error: CancellationError()) }
+        }
     }
 
     func waitUntilReady() async throws {
