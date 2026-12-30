@@ -979,10 +979,13 @@ is also what restores the user's voice after an update.
 The optional `VoiceLibrary` product shares the learned voice between the user's
 devices and apps through the shared iCloud library. Create
 `VoiceSync(containerIdentifier:accountIdentifier:profiles:)` with the account the
-store belongs to and call `sync(sharingSamples:)` before searching history, now
-and then while the app runs, and after forgetting. Pass whether the user shares
-dictations between apps: without it the call still carries Forget My Voice to
-iCloud and shares nothing. It throws `VoiceSyncError.accountChanged` when
+store belongs to and call `sync(sharesSamples:)` before searching history, now
+and then while the app runs, and after forgetting. The closure answers whether
+the user shares dictations between apps; it is asked again right before a save,
+so answer from `DictationLibraryStore.verifiedProfile()` after a `refresh()`, not
+from a cached setting. Without consent the call still carries Forget My Voice to
+iCloud and shares nothing. Search history only once `hasReadICloud` is true, or a
+voice forgotten on another device could be learned again. It throws `VoiceSyncError.accountChanged` when
 iCloud's account is another one. The container's Production schema needs the
 `DictationVoice` record type with the encrypted `voice` field.
 

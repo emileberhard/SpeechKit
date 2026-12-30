@@ -14,6 +14,7 @@ public actor VoiceSync {
     private let cloud: any LibraryRecordCloud
     private let accountIdentifier: String
     private let profiles: VoiceProfileStore
+    public private(set) var hasReadICloud = false
 
     public init(containerIdentifier: String, accountIdentifier: String, profiles: VoiceProfileStore) throws {
         self.init(cloud: try DictationLibrarySchema.cloud(containerIdentifier: containerIdentifier), accountIdentifier: accountIdentifier, profiles: profiles)
@@ -25,18 +26,28 @@ public actor VoiceSync {
         self.profiles = profiles
     }
 
-    public func sync(sharingSamples: Bool) async throws {
+    public func sync(sharesSamples: @Sendable () async -> Bool) async throws {
         for _ in 0..<Self.attempts {
             try await verifyAccount()
             let record = try await cloud.record(named: DictationLibrarySchema.voiceRecordName)
             try await verifyAccount()
             let saved = try record.map(Self.voice) ?? SharedVoice()
-            let merged = try await profiles.merge(saved, sharingSamples: sharingSamples)
-            guard merged.isWorthSaving(over: saved, now: .now) else { return }
+            let sharing = await sharesSamples()
+            let merged = try await profiles.merge(saved, sharingSamples: sharing)
+            hasReadICloud = true
+            guard merged.isWorthSaving(over: saved) else { return }
             let update = record ?? DictationLibrarySchema.voiceRecord(voice: Data())
             update.encryptedValues[DictationLibrarySchema.voiceKey] = try JSONEncoder().encode(merged)
-            do { return try await cloud.save(update) }
-            catch let error as CKError where Self.isConflict(error, for: update.recordID) { continue }
+            guard await sharesSamples() == sharing else { continue }
+            try await verifyAccount()
+            try profiles.requireActive()
+            do { return try await cloud.save(update) } catch let error as CKError {
+                switch Self.reason(error, for: update.recordID) {
+                case .serverRecordChanged: continue
+                case .zoneNotFound: return
+                default: throw error
+                }
+            }
         }
         throw VoiceSyncError.contention
     }
@@ -52,7 +63,7 @@ public actor VoiceSync {
         return try JSONDecoder().decode(SharedVoice.self, from: data)
     }
 
-    private static func isConflict(_ error: CKError, for id: CKRecord.ID) -> Bool {
-        error.code == .serverRecordChanged || (error.partialErrorsByItemID?[id] as? CKError)?.code == .serverRecordChanged
+    private static func reason(_ error: CKError, for id: CKRecord.ID) -> CKError.Code {
+        (error.partialErrorsByItemID?[id] as? CKError)?.code ?? error.code
     }
 }

@@ -301,7 +301,9 @@ needs a recognized speaker in the recording before any words can be removed.
 
 Live learning requires words, no marked speaker change, at least five seconds
 of detected speech and no mixed-voice evidence. Multiple attributed speakers
-or dropped labels also veto learning. A coherent mismatch remains eligible.
+or dropped labels also veto learning. Once the profile is trusted, only samples
+that match its voice are learned, so a guest cannot take it over; Forget My Voice
+is the way out of a wrong one.
 
 A profile belongs to one model. A file from another model is discarded without
 decoding its samples, because prints of different models cannot be compared and
@@ -353,14 +355,14 @@ zone. The record holds the latest Forget My Voice and, per model version, at mos
   started before it, counts each recording once and keeps the newest 24. Samples
   of other model versions pass through as plain numbers, so an app with an older
   model still applies a forget to them.
-- **The shared voice is established.** Only a trusted profile shares, and only the
-  samples that support its voice. Once iCloud holds a trusted voice, a device
+- **The shared voice is established.** Only a trusted profile shares, and only
+  samples that form a trusted voice on their own, so every reader agrees. Once iCloud holds a trusted voice, a device
   adds only samples that match it, so a guest on one device cannot replace the
   user everywhere. Predominance is not proof of identity; Forget My Voice is the
   way out of a wrong voice.
 - **Beside dictation, never in it.** Nothing in capture, publication or
-  reclamation waits for a voice. An unfilled voice is saved as it grows; a full
-  one at most daily.
+  reclamation waits for a voice. A voice is saved only with a newer recording
+  than the shared one has, so idle devices settle; a full one at most daily.
 - **Its own field.** The samples are in `voice`, not `payload`, so archive readers
   that request `payload` and `contentHash` do not download them. Archives ignore
   the record type.

@@ -67,6 +67,15 @@ nonisolated public struct VoiceProfile: Codable, Equatable, Sendable {
         return consistent.count >= required ? consistent.map(\.sample) : nil
     }
 
+    private static func selfSupporting(_ samples: [VoiceSample]) -> [VoiceSample]? {
+        var kept = samples
+        while let supporters = supporters(among: kept, of: kept.count) {
+            if supporters.count == kept.count { return kept }
+            kept = supporters
+        }
+        return nil
+    }
+
     private static func newest(_ samples: [VoiceSample]) -> [VoiceSample] {
         var recordings: Set<UUID> = []
         return Array(samples.filter { recordings.insert($0.recording).inserted }
@@ -79,6 +88,7 @@ nonisolated public struct VoiceProfile: Codable, Equatable, Sendable {
     }
 
     mutating func learn(_ sample: VoiceSample) {
+        if let voice = trustedMean, Self.matching(voice, in: [sample]).isEmpty { return }
         samples = Self.newest(samples + [sample])
     }
 
@@ -103,12 +113,15 @@ nonisolated public struct VoiceProfile: Codable, Equatable, Sendable {
         if let date = shared.forgottenAt { forget(before: date) }
         if let date = forgottenAt { shared.forget(before: date) }
         guard sharingSamples else { return shared }
-        let established = Self.newest((shared.samples[modelVersion] ?? []).compactMap(\.sample))
-        if let voice = Self.trustedMean(of: established, among: established.count) {
-            let combined = Self.newest(established + Self.matching(voice, in: samples))
-            samples = Self.trustedMean(of: combined, among: combined.count) == nil ? established : combined
+        let published = Self.newest((shared.samples[modelVersion] ?? []).compactMap(\.sample))
+        let established = Self.trustedMean(of: published, among: published.count)
+        guard let voice = established ?? trustedMean else { return shared }
+        if let combined = Self.selfSupporting(Self.newest(Self.matching(voice, in: published + samples))) {
+            samples = combined
+            shared.samples[modelVersion] = combined.map(SharedSample.init)
+        } else if established != nil {
+            samples = published
         }
-        if let supporters = Self.supporters(among: samples, of: samples.count) { shared.samples[modelVersion] = supporters.map(SharedSample.init) }
         return shared
     }
 }
@@ -124,11 +137,11 @@ nonisolated package struct SharedVoice: Codable, Sendable {
         samples = samples.mapValues { $0.filter { $0.startedAt >= date } }.filter { !$0.value.isEmpty }
     }
 
-    package func isWorthSaving(over saved: SharedVoice, now: Date) -> Bool {
+    package func isWorthSaving(over saved: SharedVoice) -> Bool {
         if forgottenAt != saved.forgottenAt { return true }
         return samples.contains { model, samples in
-            guard let published = saved.samples[model], let newest = published.map(\.startedAt).max() else { return true }
-            return samples.map(\.recording) != published.map(\.recording) && (samples.count < VoiceProfile.capacity || now.timeIntervalSince(newest) >= 86_400)
+            guard let newest = samples.map(\.startedAt).max(), let published = saved.samples[model]?.map(\.startedAt).max() else { return true }
+            return newest > published && (samples.count < VoiceProfile.capacity || newest.timeIntervalSince(published) >= 86_400)
         }
     }
 }
@@ -182,7 +195,13 @@ public actor VoiceProfileStore {
     }
 
     package func merge(_ shared: SharedVoice, sharingSamples: Bool) throws -> SharedVoice {
-        try update { $0.merge(shared, sharingSamples: sharingSamples) }
+        try requireActive()
+        return try update { $0.merge(shared, sharingSamples: sharingSamples) }
+    }
+
+    package nonisolated func requireActive() throws {
+        try Task.checkCancellation()
+        guard lifetime.withLock({ $0.isActive }) else { throw CancellationError() }
     }
 
     public nonisolated func retire() {
@@ -220,8 +239,9 @@ public actor VoiceProfileStore {
             }
             return remember(try JSONDecoder().decode(VoiceProfile.self, from: data))
         } catch is DecodingError {
-            try FileManager.default.removeItem(at: url)
-            remember(VoiceProfile(forgottenAt: lifetime.withLock { $0.forgottenAt }))
+            let fresh = VoiceProfile(forgottenAt: lifetime.withLock { $0.forgottenAt })
+            try write(fresh)
+            remember(fresh)
             throw VoiceFilterError.profileUnreadable
         }
     }
