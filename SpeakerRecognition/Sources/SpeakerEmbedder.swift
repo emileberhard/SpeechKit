@@ -3,16 +3,20 @@ import CoreML
 import Foundation
 import VoicePrints
 
-nonisolated enum SpeakerModel: VoicePrintModel {
-    static let version = "redimnet2-plus-b6-8c27e71-fp16-2s"
-    static let dimension = 192
+public nonisolated enum SpeakerModel: VoicePrintModel {
+    public static let version = "redimnet2-plus-b6-8c27e71-fp16-2s"
+    public static let dimension = 192
 }
 
-actor SpeakerEmbedder {
-    static let sampleRate = 16_000
+public actor SpeakerEmbedder {
+    public static let sampleRate = 16_000
     static let windowSamples = 2 * sampleRate
 
     private let model: MLModel
+
+    public init() throws {
+        try self.init(modelURL: Self.requireModelURL())
+    }
 
     init(modelURL: URL) throws {
         let configuration = MLModelConfiguration()
@@ -43,7 +47,7 @@ actor SpeakerEmbedder {
         return print
     }
 
-    func embedding(of samples: [Float]) throws -> VoicePrint<SpeakerModel> {
+    public func embedding(of samples: [Float]) throws -> VoicePrint<SpeakerModel> {
         let last = max(0, samples.count - Self.windowSamples)
         let starts = Array(stride(from: 0, to: last, by: Self.windowSamples)) + [last]
         let windows = try starts.map { start in
