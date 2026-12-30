@@ -4,6 +4,7 @@ Swift speech input for iOS and macOS. `SpeechKit` provides batch and realtime
 transcription and crash-safe recording.
 The optional `DictationLibrary` product adds an account-fenced CloudKit archive.
 The optional `SpeakerRecognition` product adds device-local speaker recognition.
+The optional `SpeechDetection` product tells speech from other sound, on device.
 
 ## Install
 
@@ -14,8 +15,9 @@ Requires Swift 6.4, iOS 26 or macOS 26. Add this Swift package, pinned to the
 .package(url: "https://github.com/emileberhard/SpeechKit.git", exact: "<version>")
 ```
 
-Link `SpeechKit`, `DictationLibrary` for its archive, and `SpeakerRecognition`
-for its on-device model and voice filtering.
+Link `SpeechKit`, `DictationLibrary` for its archive, `SpeakerRecognition`
+for its on-device model and voice filtering, and `SpeechDetection` for its
+on-device speech detector.
 The package has no external package dependencies.
 
 ## Use
@@ -76,7 +78,8 @@ See [integration setup](docs/api-guide.md#integration-tests) and
 ## License and security
 
 [MIT](LICENSE). The optional speaker model retains its
-[Apache 2.0 notice](SpeakerRecognition/Sources/Resources/NOTICE.md). The SpeechKit name is descriptive; this license grants no right
+[Apache 2.0 notice](SpeakerRecognition/Sources/Resources/NOTICE.md) and the
+speech detector its [MIT notice](SpeechDetection/Sources/Resources/NOTICE.md). The SpeechKit name is descriptive; this license grants no right
 to imply endorsement by its author. [PRIVACY.md](PRIVACY.md) describes data flows.
 Report vulnerabilities privately through
 [GitHub security advisories](https://github.com/emileberhard/SpeechKit/security/advisories/new).

@@ -1,0 +1,83 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12,<3.13"
+# dependencies = [
+#   "numpy==2.2.6",
+#   "onnx==1.19.1",
+#   "onnxruntime==1.22.1",
+#   "scipy==1.15.3",
+#   "soundfile==0.13.1",
+# ]
+# [tool.uv]
+# exclude-newer = "2026-11-05T12:00:00Z"
+# ///
+"""Extract Silero VAD's 16 kHz weights for SpeechDetection, and write its reference fixture."""
+import hashlib
+import json
+import sys
+import urllib.request
+from pathlib import Path
+
+import numpy as np
+import onnx
+import onnxruntime
+import soundfile as sf
+from scipy.signal import resample_poly
+
+ROOT = Path(__file__).resolve().parents[1]
+WEIGHTS = ROOT / "SpeechDetection/Sources/Resources/SileroVAD.weights"
+FIXTURES = ROOT / "SpeechDetection/Tests/Fixtures"
+SPEECH = ROOT / "SpeakerRecognition/Tests/Fixtures/en-short-technical.wav"
+MODEL = "https://raw.githubusercontent.com/snakers4/silero-vad/v6.3/src/silero_vad/data/silero_vad.onnx"
+MODEL_SHA256 = "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"
+RATE, FRAME, CONTEXT = 16_000, 512, 64
+
+
+def layers(model: onnx.ModelProto) -> list[np.ndarray]:
+    branches = [attribute.g for node in model.graph.node if node.op_type == "If" for attribute in node.attribute]
+    tensors = {tensor.name: onnx.numpy_helper.to_array(tensor) for branch in branches for tensor in branch.initializer
+               if tensor.name.startswith("16k/")}
+    basis = tensors["16k/stft.forward_basis_buffer"]
+    ordered = [basis, np.zeros(len(basis), np.float32)]
+    for index in range(4):
+        ordered += [tensors[f"16k/encoder.{index}.reparam_conv.weight"].transpose(0, 2, 1), tensors[f"16k/encoder.{index}.reparam_conv.bias"]]
+    for side in ("ih", "hh"):
+        ordered += [tensors[f"16k/decoder.rnn.weight_{side}"], tensors[f"16k/decoder.rnn.bias_{side}"]]
+    return ordered + [tensors["16k/decoder.decoder.2.weight"], tensors["16k/decoder.decoder.2.bias"]]
+
+
+def fixture() -> np.ndarray:
+    speech, rate = sf.read(SPEECH, dtype="float32")
+    speech = resample_poly(speech, RATE, rate).astype(np.float32)
+    noise = np.random.default_rng(7).normal(0, 0.003, RATE).astype(np.float32)
+    samples = np.concatenate([np.zeros(RATE // 2, np.float32), speech, noise, speech[:RATE] * 0.1 + noise, np.zeros(RATE // 2, np.float32)])
+    samples = samples[: len(samples) // FRAME * FRAME]
+    return np.round(np.clip(samples, -1, 1) * 32767).astype(np.int16)
+
+
+def probabilities(model: bytes, samples: np.ndarray) -> list[float]:
+    session = onnxruntime.InferenceSession(model, providers=["CPUExecutionProvider"])
+    state, context, result = np.zeros((2, 1, 128), np.float32), np.zeros(CONTEXT, np.float32), []
+    for frame in samples.astype(np.float32).reshape(-1, FRAME) / 32768:
+        output, state = session.run(None, {"input": np.concatenate([context, frame])[None], "state": state, "sr": np.array(RATE, np.int64)})
+        context = frame[-CONTEXT:]
+        result.append(round(float(output[0, 0]), 6))
+    return result
+
+
+def main():
+    with urllib.request.urlopen(MODEL, timeout=300) as response:
+        model = response.read()
+    if hashlib.sha256(model).hexdigest() != MODEL_SHA256:
+        sys.exit("The model does not match the pinned SHA-256")
+    WEIGHTS.parent.mkdir(parents=True, exist_ok=True)
+    WEIGHTS.write_bytes(b"".join(layer.astype("<f4").tobytes() for layer in layers(onnx.load_from_string(model))))
+    samples = fixture()
+    FIXTURES.mkdir(parents=True, exist_ok=True)
+    (FIXTURES / "speech.s16le").write_bytes(samples.astype("<i2").tobytes())
+    (FIXTURES / "SileroReference.json").write_text(json.dumps(probabilities(model, samples)) + "\n")
+    print(f"Wrote {WEIGHTS.stat().st_size} bytes of weights and {len(samples) // FRAME} reference frames")
+
+
+if __name__ == "__main__":
+    main()

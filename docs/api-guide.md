@@ -879,6 +879,24 @@ catalog or file access:
 SPEECHKIT_BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter ReplicaBenchmark
 ```
 
+## Optional speech detection
+
+Add the `SpeechDetection` product to tell speech from other sound. Create one
+`SpeechDetector` per audio stream and give it consecutive frames of
+`SpeechDetector.frameSamples` (512) samples of 16 kHz mono audio between −1 and 1:
+
+```swift
+import SpeechDetection
+
+var detector = try SpeechDetector()
+let isSpeech = try detector.probability(ofFrame: frame) > 0.5
+```
+
+The detector remembers what it heard, so never feed it two streams or skip
+frames. After a gap, start a new one. It throws `SpeechDetectorError` for another
+frame length. Apple's Speech framework has a class of the same name; a file that
+imports both writes `SpeechDetection.SpeechDetector`.
+
 ## Optional speaker recognition
 
 Add the `SpeakerRecognition` product only to targets that recognize speakers.

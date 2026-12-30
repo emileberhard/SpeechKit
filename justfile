@@ -13,6 +13,10 @@ test:
 build-ios:
     xcodebuild -quiet -scheme DictationLibrary -configuration Release -destination 'generic/platform=iOS' -derivedDataPath .local/DerivedData CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build
     xcodebuild -quiet -scheme SpeakerRecognition -configuration Release -destination 'generic/platform=iOS' -derivedDataPath .local/DerivedData CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build
+    xcodebuild -quiet -scheme SpeechDetection -configuration Release -destination 'generic/platform=iOS' -derivedDataPath .local/DerivedData CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build
 
 speaker-model:
     scripts/convert-speaker-model
+
+speech-detector:
+    scripts/convert-speech-detector
