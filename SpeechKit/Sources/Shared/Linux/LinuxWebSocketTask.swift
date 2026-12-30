@@ -46,31 +46,30 @@ final class RealtimeWebSocketTask: Sendable {
         let isSecure = scheme == "wss"
         let port = url.port ?? (isSecure ? 443 : 80)
         let head = Self.handshake(request, url: url, host: host)
-        ClientBootstrap(group: .singletonMultiThreadedEventLoopGroup)
+        let loop = MultiThreadedEventLoopGroup.singleton.next()
+        let deadline = loop.scheduleTask(in: timeout) { self.end(with: URLError(.timedOut)) }
+        ClientBootstrap(group: loop)
             .connectTimeout(timeout)
-            .channelInitializer { channel in
-                channel.eventLoop.makeCompletedFuture {
-                    try self.hold(channel)
-                    if isSecure {
-                        let handler = try NIOSSLClientHandler(context: Self.trust.get(), serverHostname: host)
-                        try channel.pipeline.syncOperations.addHandler(handler)
-                    }
-                    let deadline = channel.eventLoop.scheduleTask(in: timeout) { self.end(with: URLError(.timedOut)) }
-                    let upgraded = try channel.pipeline.syncOperations.configureUpgradableHTTPClientPipeline(
-                        configuration: self.upgrade(head, url: url)
-                    )
-                    upgraded.whenComplete { result in
-                        deadline.cancel()
-                        switch result {
-                        case .success(true): self.open()
-                        case .success(false): break
-                        case .failure(let error): self.end(with: error)
-                        }
-                    }
+            .connect(host: host, port: port)
+            .flatMapThrowing { channel in
+                try self.hold(channel)
+                let pipeline = channel.pipeline.syncOperations
+                if isSecure {
+                    let name = (try? SocketAddress(ipAddress: host, port: port)) == nil ? host : nil
+                    try pipeline.addHandler(NIOSSLClientHandler(context: Self.trust.get(), serverHostname: name))
+                }
+                return try pipeline.configureUpgradableHTTPClientPipeline(configuration: self.upgrade(head, url: url))
+            }
+            .flatMap { $0 }
+            .whenComplete { result in
+                switch result {
+                case .success(true):
+                    deadline.cancel()
+                    self.open()
+                case .success(false): break
+                case .failure(let error): self.end(with: error)
                 }
             }
-            .connect(host: host, port: port)
-            .whenFailure { self.end(with: $0) }
     }
 
     func send(_ message: Message) async throws {
@@ -79,7 +78,9 @@ final class RealtimeWebSocketTask: Sendable {
         case .data(let data): WebSocketFrame(fin: true, opcode: .binary, maskKey: .random(), data: ByteBuffer(bytes: data))
         @unknown default: throw SpeechKitError.invalidRequest("Unsupported websocket message type")
         }
-        try await opened().writeAndFlush(frame)
+        let channel = try await opened()
+        try Task.checkCancellation()
+        try await channel.writeAndFlush(frame)
     }
 
     func receive() async throws -> Message {
@@ -96,24 +97,28 @@ final class RealtimeWebSocketTask: Sendable {
     }
 
     func sendPing(pongReceiveHandler: @escaping @Sendable ((any Error)?) -> Void) {
-        let (channel, failure): ((any Channel)?, (any Error)?) = state.withLock { state in
-            guard state.isOpen, state.failure == nil else { return (nil, state.failure ?? URLError(.notConnectedToInternet)) }
+        let channel: (any Channel)? = state.withLock { state in
+            guard state.isOpen, state.failure == nil else { return nil }
             state.pongs.append(pongReceiveHandler)
-            return (state.channel, nil)
+            return state.channel
         }
-        if let failure { return pongReceiveHandler(failure) }
-        channel?.writeAndFlush(WebSocketFrame(fin: true, opcode: .ping, maskKey: .random(), data: ByteBuffer()), promise: nil)
+        guard let channel else { return pongReceiveHandler(nil) }
+        channel.writeAndFlush(WebSocketFrame(fin: true, opcode: .ping, maskKey: .random(), data: ByteBuffer()), promise: nil)
     }
 
     func cancel(with code: CloseCode, reason: Data?) {
-        let channel = state.withLock { $0.isOpen && $0.failure == nil ? $0.channel : nil }
-        guard let channel else { return end(with: CancellationError()) }
+        let channel: (any Channel)? = state.withLock { state in
+            guard state.failure == nil else { return nil }
+            state.messages = []
+            return state.isOpen ? state.channel : nil
+        }
+        guard finish(with: CancellationError()) else { return }
+        guard let channel else { return close() }
         var data = ByteBuffer()
         data.write(webSocketErrorCode: WebSocketErrorCode(codeNumber: code.rawValue))
         if let reason { data.writeBytes(reason) }
         let frame = WebSocketFrame(fin: true, opcode: .connectionClose, maskKey: .random(), data: data)
         channel.writeAndFlush(frame, promise: nil)
-        finish(with: CancellationError())
         channel.eventLoop.scheduleTask(in: Self.closingTime) { channel.close(promise: nil) }
     }
 
@@ -130,10 +135,13 @@ final class RealtimeWebSocketTask: Sendable {
     }
 
     private func hold(_ channel: any Channel) throws {
-        try state.withLock { state in
-            if let failure = state.failure { throw failure }
+        let failure = state.withLock { state in
             state.channel = channel
+            return state.failure
         }
+        guard let failure else { return }
+        channel.close(promise: nil)
+        throw failure
     }
 
     private func open() {
@@ -148,10 +156,15 @@ final class RealtimeWebSocketTask: Sendable {
 
     private func end(with error: any Error) {
         finish(with: error)
+        close()
+    }
+
+    private func close() {
         state.withLock { $0.channel }?.close(promise: nil)
     }
 
-    private func finish(with error: any Error) {
+    @discardableResult
+    private func finish(with error: any Error) -> Bool {
         let waiting = state.withLock { state -> State? in
             guard state.failure == nil else { return nil }
             defer {
@@ -162,17 +175,19 @@ final class RealtimeWebSocketTask: Sendable {
             }
             return state
         }
-        guard let waiting else { return }
+        guard let waiting else { return false }
         for sender in waiting.senders { sender.resume(throwing: error) }
         waiting.receiver?.resume(throwing: error)
-        for pong in waiting.pongs { pong(error) }
+        for pong in waiting.pongs { pong(nil) }
+        return true
     }
 
     private static func handshake(_ request: URLRequest, url: URL, host: String) -> HTTPRequestHead {
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         let path = components.map { $0.percentEncodedPath }.flatMap { $0.isEmpty ? nil : $0 } ?? "/"
         let query = components?.percentEncodedQuery.map { "?\($0)" } ?? ""
-        var headers = HTTPHeaders([("Host", url.port.map { "\(host):\($0)" } ?? host)])
+        let name = host.contains(":") ? "[\(host)]" : host
+        var headers = HTTPHeaders([("Host", url.port.map { "\(name):\($0)" } ?? name)])
         for (name, value) in request.allHTTPHeaderFields ?? [:] { headers.replaceOrAdd(name: name, value: value) }
         return HTTPRequestHead(version: .http1_1, method: .GET, uri: path + query, headers: headers)
     }
@@ -308,6 +323,10 @@ private final class RefusedWebSocketUpgrade: ChannelInboundHandler {
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         guard case .head(let head) = unwrapInboundIn(data) else { return }
         task.refused(head, url: url)
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
+        task.lost(error)
     }
 
     func channelInactive(context: ChannelHandlerContext) {

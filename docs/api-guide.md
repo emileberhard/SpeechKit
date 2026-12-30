@@ -210,7 +210,8 @@ here. These parts are for Apple platforms only: `DictationRecordingStore`,
 progressive upload, compressing PCM16 to FLAC or M4A, and `SpeechRelayTransport`.
 The relay and router must therefore have a certificate the system trusts, or be
 reached over `http`. A saved Azure recording uploads without the stall limit and
-never calls `uploadFinished`; the request timeout still ends it.
+never calls `uploadFinished`; the request timeout still ends it. Of a `URLSession`
+given to a realtime session, only the request timeout counts.
 
 Resolving on Linux adds `swift-nio` and `swift-nio-ssl` to `Package.resolved`,
 resolving on a Mac leaves them out. A package that is built on both and commits

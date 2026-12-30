@@ -140,6 +140,28 @@ struct RealtimeWebSocketTests {
         }
     }
 
+    @Test func aPingThatTheServerNeverAnswersDoesNotHideWhatItSaidLast() async throws {
+        let server = try TestServer { connection in
+            connection.write(WebSocketBytes.upgrade(for: connection.readRequest()))
+            _ = connection.read()
+            connection.write(WebSocketBytes.text("last words") + WebSocketBytes.close(code: 1011, reason: ""))
+            connection.readUntilClosed()
+        }
+        defer { server.stop() }
+        var received: [String] = []
+        let error = try await #require(throws: SpeechKitError.self) {
+            let connection = Self.connection(pingInterval: .milliseconds(20))
+            for try await message in try await connection.connect(request: server.webSocketRequest) {
+                received.append(String(decoding: message, as: UTF8.self))
+            }
+        }
+        #expect(received == ["last words"])
+        guard case .webSocketClosed(1011, _) = error else {
+            Issue.record("Expected the close code, got \(error)")
+            return
+        }
+    }
+
     @Test func aServerThatNeverAnswersTheUpgradeTimesOutAndIsLeft() async throws {
         let (left, didLeave) = AsyncStream<Void>.makeStream()
         let server = try TestServer { connection in
@@ -223,7 +245,9 @@ struct RealtimeWebSocketTests {
         }
     }
 
-    private static func connection(relay: SpeechRelay? = nil, timeout: TimeInterval = 30) -> RealtimeWebSocketConnection<Data> {
+    private static func connection(
+        relay: SpeechRelay? = nil, timeout: TimeInterval = 30, pingInterval: Duration? = nil
+    ) -> RealtimeWebSocketConnection<Data> {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = timeout
         return RealtimeWebSocketConnection(
@@ -236,11 +260,11 @@ struct RealtimeWebSocketTests {
             alreadyConnectedError: SpeechKitError.invalidResponse,
             notConnectedError: SpeechKitError.invalidResponse,
             invalidMessageError: { SpeechKitError.providerFailure($0) },
-            pingInterval: nil
+            pingInterval: pingInterval
         )
     }
 }
 
 private extension TestServer {
-    var webSocketRequest: URLRequest { URLRequest(url: URL(string: "ws://127.0.0.1:\(port)/")!) }
+    var webSocketRequest: URLRequest { URLRequest(url: URL(string: "ws://localhost:\(port)/")!) }
 }
