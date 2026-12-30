@@ -142,7 +142,7 @@ struct VoiceWatchTests {
     }
 
     @Test func aDifferentSpeakerCanBecomeTheMajority() async throws {
-        var profile = VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion, createdAt: .distantPast)
+        var profile = VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion)
         for _ in 0..<24 { profile.learn(axis(0)) }
         #expect(profile.isTrusted)
         let embedder = try SpeakerFixtures.embedder()
@@ -285,6 +285,92 @@ struct VoiceFilterTests {
     }
 }
 
+extension VoiceProfile {
+    mutating func learn(_ embedding: SpeakerEmbedding) {
+        learn(VoiceSample(recording: UUID(), startedAt: (samples.last?.startedAt ?? .now) + 1, embedding: embedding))
+    }
+}
+
+extension VoiceProfileStore {
+    func learn(_ embedding: SpeakerEmbedding, startedAt: Date) throws {
+        try learn(VoiceSample(recording: UUID(), startedAt: startedAt, embedding: embedding))
+    }
+}
+
+@Suite("Shared voice")
+struct SharedVoiceTests {
+    private static let start = Date(timeIntervalSinceReferenceDate: 1_000)
+
+    private func profile(_ voices: [Int], from offset: TimeInterval = 0) -> VoiceProfile {
+        var profile = VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion)
+        for (index, voice) in voices.enumerated() {
+            profile.learn(VoiceSample(recording: UUID(), startedAt: Self.start + offset + Double(index), embedding: axis(voice)))
+        }
+        return profile
+    }
+
+    @Test func onlyATrustedVoiceIsSharedAndWithoutOtherPeople() throws {
+        var learning = profile([0, 0, 0, 0])
+        #expect(learning.merge(SharedVoice(), sharingSamples: true) == SharedVoice())
+
+        var learned = profile([0, 0, 1, 0, 0, 0])
+        let shared = learned.merge(SharedVoice(), sharingSamples: true)
+        #expect(shared.samples[learned.modelVersion]?.map(\.embedding) == Array(repeating: axis(0), count: 5))
+        #expect(shared.isWorthSaving(over: SharedVoice(), now: Self.start))
+
+        var unshared = profile([0, 0, 0, 0, 0])
+        #expect(unshared.merge(SharedVoice(), sharingSamples: false) == SharedVoice())
+    }
+
+    @Test func aNewDeviceTakesTheSharedVoiceAndACompetingOneCannotReplaceIt() throws {
+        var first = profile([0, 0, 0, 0, 0])
+        let shared = first.merge(SharedVoice(), sharingSamples: true)
+
+        var empty = profile([])
+        #expect(empty.merge(shared, sharingSamples: true) == shared)
+        #expect(empty.trustedMean == axis(0))
+
+        var guest = profile(Array(repeating: 1, count: 24), from: 100)
+        #expect(guest.merge(shared, sharingSamples: true) == shared)
+        #expect(guest.trustedMean == axis(0))
+    }
+
+    @Test func aForgottenVoiceStaysForgottenOnADeviceThatWasOffline() throws {
+        var phone = profile([0, 0, 0, 0, 0])
+        var shared = phone.merge(SharedVoice(), sharingSamples: true)
+        var laptop = profile([0, 0, 0, 0, 0], from: 2)
+        phone.forget(before: Self.start + 50)
+        let before = shared
+        shared = phone.merge(shared, sharingSamples: true)
+        #expect(shared.samples.isEmpty && shared.isWorthSaving(over: before, now: Self.start))
+
+        laptop.learn(VoiceSample(recording: UUID(), startedAt: Self.start + 60, embedding: axis(0)))
+        #expect(laptop.merge(shared, sharingSamples: true) == shared)
+        #expect(laptop.samples.count == 1 && !laptop.isTrusted)
+    }
+
+    @Test func anotherModelsSamplesAreKeptUntilTheVoiceIsForgotten() throws {
+        var newer = VoiceProfile(modelVersion: "newer")
+        for index in 0..<5 { newer.learn(VoiceSample(recording: UUID(), startedAt: Self.start + Double(index), embedding: axis(1))) }
+        let published = newer.merge(SharedVoice(), sharingSamples: true)
+        var current = profile([0, 0, 0, 0, 0])
+        let both = current.merge(published, sharingSamples: true)
+        #expect(both.samples["newer"] == published.samples["newer"] && both.samples.count == 2)
+        #expect(current.trustedMean == axis(0))
+        current.forget(before: Self.start + 50)
+        #expect(current.merge(both, sharingSamples: true).samples.isEmpty)
+    }
+
+    @Test func aFullVoiceIsRenewedAtMostDaily() throws {
+        var profile = profile(Array(repeating: 0, count: 24))
+        let saved = profile.merge(SharedVoice(), sharingSamples: true)
+        profile.learn(VoiceSample(recording: UUID(), startedAt: Self.start + 100, embedding: axis(0)))
+        let next = profile.merge(saved, sharingSamples: true)
+        #expect(next != saved && !next.isWorthSaving(over: saved, now: Self.start + 3_600))
+        #expect(next.isWorthSaving(over: saved, now: Self.start + 90_000))
+    }
+}
+
 @Suite("Voice profile")
 struct VoiceProfileTests {
     private func near(_ index: Int, _ seed: Int) -> SpeakerEmbedding {
@@ -292,7 +378,7 @@ struct VoiceProfileTests {
     }
 
     @Test func anOutlierNeitherDefinesNorDisablesTheVoice() throws {
-        var profile = VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion, createdAt: .now)
+        var profile = VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion)
         for seed in 0..<4 { profile.learn(near(0, seed)) }
         profile.learn(axis(1))
         #expect(!profile.isTrusted)
@@ -304,7 +390,7 @@ struct VoiceProfileTests {
     }
 
     @Test func aWeakPairCannotVetoTheRestOfTheVoice() throws {
-        var profile = VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion, createdAt: .now)
+        var profile = VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion)
         for _ in 0..<6 { profile.learn(axis(0)) }
         profile.learn(axis(0, 0.7, plus: 1, 0.7))
         profile.learn(axis(0, 0.7, plus: 1, -0.7))
@@ -313,7 +399,7 @@ struct VoiceProfileTests {
 
     @Test(arguments: [(6, 1), (11, 2), (10, 4)])
     func ambiguousSamplesCannotBreakATie(perSpeaker: Int, ambiguous: Int) {
-        var profile = VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion, createdAt: .now)
+        var profile = VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion)
         for _ in 0..<perSpeaker {
             profile.learn(axis(0))
             profile.learn(axis(1))
@@ -322,21 +408,24 @@ struct VoiceProfileTests {
         #expect(!profile.isTrusted)
     }
 
-    @Test func theReleasedDecoderReadsTheStoredProfile() async throws {
-        struct Released: Decodable {
-            struct Sample: Decodable { let values: [Float] }
-            let modelVersion: String
-            let createdAt: Date
-            let historySince: Date?
-            let samples: [Sample]
-        }
+    @Test func aProfileWithoutRecordingsIsLearnedAgain() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data(#"{"modelVersion":"\#(SpeakerEmbedder.modelVersion)","createdAt":0,"samples":[{"values":[1,0]}]}"#.utf8)
+            .write(to: directory.appending(path: "VoiceProfile.json"))
         let store = VoiceProfileStore(accountDirectory: directory)
-        _ = try await store.learn(from: Array(repeating: .quiet(startedAt: .now), count: 5))
+        #expect(try await store.profile().samples.isEmpty)
         try await store.learn(near(0, 0), startedAt: .now)
-        let saved = try JSONDecoder().decode(Released.self, from: Data(contentsOf: directory.appending(path: "VoiceProfile.json")))
-        #expect(saved.modelVersion == SpeakerEmbedder.modelVersion && saved.samples.count == 1 && saved.historySince == nil)
+        #expect(try await VoiceProfileStore(accountDirectory: directory).profile().samples.count == 1)
+    }
+
+    @Test func aRecordingCountsOnce() throws {
+        var profile = VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion)
+        let sample = VoiceSample(recording: UUID(), startedAt: .now, embedding: axis(0))
+        for _ in 0..<5 { profile.learn(sample) }
+        profile.adopt([sample], unavailable: 0)
+        #expect(profile.samples == [sample] && !profile.isTrusted)
     }
 
     @Test func theStoreKeepsTheProfileOutOfBackupsAndForgetsItWhenTheModelChanges() async throws {
@@ -350,19 +439,18 @@ struct VoiceProfileTests {
         #expect(try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
 
         try await store.forget(learnedBefore: .now.addingTimeInterval(1))
-        #expect(!FileManager.default.fileExists(atPath: file.path))
+        #expect(try await VoiceProfileStore(accountDirectory: directory).profile().samples.isEmpty)
         #expect(try await store.profile().trustedMean == nil)
 
         try Data(#"{"modelVersion":"an-older-model","createdAt":0,"exemplars":[]}"#.utf8).write(to: file)
         #expect(try await VoiceProfileStore(accountDirectory: directory).profile().modelVersion == SpeakerEmbedder.modelVersion)
-        #expect(!FileManager.default.fileExists(atPath: file.path))
     }
 
     @Test func anUnreadableProfileIsReportedOnceAndLearnedAgain() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try Data(#"{"modelVersion":"\#(SpeakerEmbedder.modelVersion)"}"#.utf8).write(to: directory.appending(path: "VoiceProfile.json"))
+        try Data(#"{"format":2,"modelVersion":"\#(SpeakerEmbedder.modelVersion)"}"#.utf8).write(to: directory.appending(path: "VoiceProfile.json"))
 
         let store = VoiceProfileStore(accountDirectory: directory)
         await #expect(throws: VoiceFilterError.profileUnreadable) { try await store.profile() }
@@ -392,7 +480,7 @@ struct VoiceProfileTests {
 
 extension VoiceHistoryRecording {
     fileprivate init(startedAt: Date, finishedAt: Date, transcript: String = "Synthetic.", pcm16: @escaping @Sendable () async throws -> Data) {
-        self.init(startedAt: startedAt, finishedAt: finishedAt, transcripts: [transcript], linesAreSpeakerTurns: true, pcm16: pcm16)
+        self.init(id: UUID(), startedAt: startedAt, finishedAt: finishedAt, transcripts: [transcript], linesAreSpeakerTurns: true, pcm16: pcm16)
     }
 
     fileprivate static func unavailable(startedAt: Date) -> Self {
@@ -438,10 +526,10 @@ struct VoiceHistoryTests {
         let history = try #require(try await store.learn(from: mine + others))
         #expect(history.checked == 7 && history.unavailable == 1 && history.learned == 5)
         let profile = try await store.profile()
-        #expect(profile.isTrusted && profile.samples.count == 5 && profile.learnedSince == Self.start)
+        #expect(profile.isTrusted && profile.samples.count == 6 && profile.samples.first?.startedAt == Self.start)
         #expect(try await store.learn(from: mine) == nil)
 
-        try await store.forget(learnedBefore: Self.start + 1)
+        try await store.forget(learnedBefore: Self.start + 150)
         #expect(try await !store.profile().isTrusted)
         #expect(try await store.learn(from: mine) == nil)
     }
@@ -460,7 +548,7 @@ struct VoiceHistoryTests {
         _ = try await store.learn(from: older + newer)
         let profile = try await store.profile()
         let voice = try #require(profile.trustedMean)
-        #expect(voice.similarity(to: profile.samples[14]) > 0.9 && voice.similarity(to: profile.samples[0]) < 0.5)
+        #expect(voice.similarity(to: profile.samples[14].embedding) > 0.9 && voice.similarity(to: profile.samples[0].embedding) < 0.5)
     }
 
     @Test func aFruitlessSearchRepeatsAfterFiveMoreRecordings() async throws {
@@ -472,7 +560,7 @@ struct VoiceHistoryTests {
         #expect(try await store.learn(from: Array(quiet.prefix(6)))?.checked == 6)
         #expect(try await store.learn(from: Array(quiet.prefix(10))) == nil)
         #expect(try await VoiceProfileStore(accountDirectory: directory).learn(from: Array(quiet.prefix(11)))?.checked == 11)
-        #expect(try await store.profile().samples == [axis(1)])
+        #expect(try await store.profile().samples.map(\.embedding) == [axis(1)])
     }
 
     @Test func aLibraryThatCannotBeReadIsSearchedAgain() async throws {

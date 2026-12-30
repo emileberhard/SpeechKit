@@ -16,6 +16,7 @@ let package = Package(
         ),
         .library(name: "DictationLibrary", targets: ["DictationLibrary"]),
         .library(name: "SpeakerRecognition", targets: ["SpeakerRecognition"]),
+        .library(name: "VoiceLibrary", targets: ["VoiceLibrary"]),
         .library(name: "SpeechDetection", targets: ["SpeechDetection"])
     ],
     targets: [
@@ -23,6 +24,8 @@ let package = Package(
         .testTarget(name: "SpeechDetectionTests", dependencies: ["SpeechDetection"], path: "SpeechDetection/Tests", resources: [.process("Fixtures")], swiftSettings: swiftSettings),
         .target(name: "SpeakerRecognition", dependencies: ["SpeechKit"], path: "SpeakerRecognition/Sources", resources: [.copy("Resources/SpeakerModel.mlmodelc"), .copy("Resources/Apache-2.0.txt"), .copy("Resources/NOTICE.md")], swiftSettings: swiftSettings),
         .testTarget(name: "SpeakerRecognitionTests", dependencies: ["SpeakerRecognition"], path: "SpeakerRecognition/Tests", resources: [.process("Fixtures")], swiftSettings: swiftSettings),
+        .target(name: "VoiceLibrary", dependencies: ["DictationLibrary", "SpeakerRecognition"], path: "VoiceLibrary/Sources", swiftSettings: swiftSettings),
+        .testTarget(name: "VoiceLibraryTests", dependencies: ["VoiceLibrary"], path: "VoiceLibrary/Tests", swiftSettings: swiftSettings),
         .target(name: "DictationLibrary", dependencies: ["SpeechKit"], path: "DictationLibrary/Sources", swiftSettings: swiftSettings),
         .testTarget(name: "DictationLibraryTests", dependencies: ["DictationLibrary"], path: "DictationLibrary/Tests", swiftSettings: swiftSettings),
         .target(

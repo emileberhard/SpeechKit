@@ -53,6 +53,9 @@ actor FakeCloud: LibraryCloud {
     func failAfterSavingRecord(named name: String) { failAfterSavingRecord = name }
     func replaceRecord(_ record: CKRecord) { records[record.recordID.recordName] = record }
 
+    func record(named name: String) async throws -> CKRecord? { records[name] }
+    func save(_ record: CKRecord) async throws { replaceRecord(record) }
+
     func accountIdentifier() async throws -> String? {
         if let accountFailure { throw accountFailure }
         return account

@@ -109,7 +109,7 @@ The public package remains SwiftPM-only. Its products require Apple frameworks,
 except `SpeechDetection`, which also runs on Linux. Hosted macOS tests and a
 generic iOS Release build cover the Apple platforms. `DictationLibrary`'s
 generated Xcode scheme includes its `SpeechKit` dependency, so unsigned iOS
-builds of it, `SpeakerRecognition` and `SpeechDetection` cover all products without
+builds of it, `VoiceLibrary` (with `SpeakerRecognition`) and `SpeechDetection` cover all products without
 maintaining another project. The package has no external dependencies or
 lockfile. `.xcode-version` pins the Xcode for CI and `just`. Every push to
 `main` finishes its CI, because a release tag may name any pushed commit.
@@ -335,6 +335,12 @@ versions multiple owners; placing it in the core would add its model to every
 consumer. A separate repository has no present benefit over a target. A new
 model discards the profile and relearns it from the user's recordings. See [speaker recognition](speaker-recognition.md)
 for model provenance, rules and calibration.
+
+`VoiceLibrary` joins that profile to `DictationLibrary`'s CloudKit zone, so neither
+product depends on the other. `SpeakerRecognition` owns merging and trust,
+`DictationLibrary` the record schema and transport, and `VoiceSync` the account
+check and conflict loop. [Sharing the voice](speaker-recognition.md#sharing-the-voice)
+has the contract.
 
 `VoiceCheck` owns the watch, label fetch, delivery race and post-delivery
 learning. Apps supply the added wait budget because their label transports

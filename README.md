@@ -16,7 +16,8 @@ Requires Swift 6.4, iOS 26 or macOS 26. Add this Swift package, pinned to the
 ```
 
 Link `SpeechKit`, `DictationLibrary` for its archive, `SpeakerRecognition`
-for its on-device model and voice filtering, and `SpeechDetection` for its
+for its on-device model and voice filtering, `VoiceLibrary` to share the learned
+voice between a user's devices and apps through iCloud, and `SpeechDetection` for its
 on-device speech detector.
 The package has no external package dependencies.
 

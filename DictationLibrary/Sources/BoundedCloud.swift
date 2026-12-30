@@ -45,6 +45,8 @@ struct BoundedCloud: LibraryCloud {
     }
 
     func accountIdentifier() async throws -> String? { try await bounded { try await cloud.accountIdentifier() } }
+    func record(named name: String) async throws -> CKRecord? { try await bounded { try await cloud.record(named: name) } }
+    func save(_ record: CKRecord) async throws { try await bounded { try await cloud.save(record) } }
     func profile() async throws -> DictationProfile? { try await bounded { try await cloud.profile() } }
     func saveProfile(_ profile: DictationProfile) async throws { try await bounded { try await cloud.saveProfile(profile) } }
     func create(_ records: [CKRecord]) async throws {
