@@ -511,6 +511,16 @@ struct VoiceProfileTests {
         #expect(try await VoiceProfileStore(accountDirectory: directory).profile().forgottenAt == forgottenAt)
     }
 
+    @Test func aDamagedProfileKeepsItsForgetDate() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data(#"{"format":2,"modelVersion":"\#(SpeakerModel.version)","forgottenAt":800000000,"samples":[{"embedding":{}}]}"#.utf8)
+            .write(to: directory.appending(path: "VoiceProfile.json"))
+        await #expect(throws: VoiceFilterError.profileUnreadable) { try await VoiceProfileStore(accountDirectory: directory).profile() }
+        #expect(try await VoiceProfileStore(accountDirectory: directory).profile().forgottenAt == Date(timeIntervalSinceReferenceDate: 800_000_000))
+    }
+
     @Test func aForgetOnAnotherDeviceClearsTheProfileAndEarlierDictationsTeachNothing() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

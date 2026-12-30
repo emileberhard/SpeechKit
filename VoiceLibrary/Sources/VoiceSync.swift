@@ -38,8 +38,8 @@ public actor VoiceSync {
             guard merged.isWorthSaving(over: saved) else { return }
             let update = record ?? DictationLibrarySchema.voiceRecord(voice: Data())
             update.encryptedValues[DictationLibrarySchema.voiceKey] = try JSONEncoder().encode(merged)
-            guard await sharesSamples() == sharing else { continue }
             try await verifyAccount()
+            guard await sharesSamples() == sharing else { continue }
             try profiles.requireActive()
             do { return try await cloud.save(update) } catch let error as CKError {
                 switch Self.reason(error, for: update.recordID) {

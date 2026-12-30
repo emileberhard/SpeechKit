@@ -232,14 +232,13 @@ public actor VoiceProfileStore {
         if let cached { return cached }
         guard FileManager.default.fileExists(atPath: url.path) else { return remember(VoiceProfile()) }
         let data = try Data(contentsOf: url)
-        do {
-            let origin = try JSONDecoder().decode(Origin.self, from: data)
-            guard origin.modelVersion == SpeakerModel.version, origin.format == VoiceProfile.format else {
-                return remember(VoiceProfile(forgottenAt: origin.forgottenAt))
-            }
-            return remember(try JSONDecoder().decode(VoiceProfile.self, from: data))
-        } catch is DecodingError {
-            let fresh = VoiceProfile(forgottenAt: lifetime.withLock { $0.forgottenAt })
+        let origin = try? JSONDecoder().decode(Origin.self, from: data)
+        if let origin, origin.modelVersion != SpeakerModel.version || origin.format != VoiceProfile.format {
+            return remember(VoiceProfile(forgottenAt: origin.forgottenAt))
+        }
+        do { return remember(try JSONDecoder().decode(VoiceProfile.self, from: data)) } catch is DecodingError {
+            let known = lifetime.withLock { $0.forgottenAt }
+            let fresh = VoiceProfile(forgottenAt: [origin?.forgottenAt, known].compactMap(\.self).max())
             try write(fresh)
             remember(fresh)
             throw VoiceFilterError.profileUnreadable

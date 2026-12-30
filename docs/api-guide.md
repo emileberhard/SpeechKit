@@ -982,8 +982,8 @@ devices and apps through the shared iCloud library. Create
 store belongs to and call `sync(sharesSamples:)` before searching history, now
 and then while the app runs, and after forgetting. The closure answers whether
 the user shares dictations between apps; it is asked again right before a save,
-so answer from `DictationLibraryStore.verifiedProfile()` after a `refresh()`, not
-from a cached setting. Without consent the call still carries Forget My Voice to
+so answer from `DictationLibraryStore.verifiedProfile()` after a `refresh()` that
+succeeded, and check the app's own setting last. Without consent the call still carries Forget My Voice to
 iCloud and shares nothing. Search history only once `hasReadICloud` is true, or a
 voice forgotten on another device could be learned again. It throws `VoiceSyncError.accountChanged` when
 iCloud's account is another one. The container's Production schema needs the
