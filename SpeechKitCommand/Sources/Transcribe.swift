@@ -96,7 +96,7 @@ extension TranscribeOptions {
         return try LLMRouter(origin: origin, key: key)
     }
 
-    private func decodedAudio() throws -> Data {
+    func decodedAudio() throws -> Data {
         let output = Pipe()
         let ffmpeg = Process()
         ffmpeg.executableURL = URL(filePath: "/usr/bin/env")

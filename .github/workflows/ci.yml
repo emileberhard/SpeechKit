@@ -24,6 +24,10 @@ jobs:
       - run: scripts/select-xcode
       - run: swift --version
       - run: scripts/check-speaker-model
+      - run: brew install --quiet ffmpeg
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
       - run: swift test --jobs 4
 
   command:
