@@ -24,7 +24,7 @@ nonisolated struct VoiceCheckClock: Sendable {
 public actor VoiceCheck {
     public nonisolated static let maximumSamples = VoiceWatch.maximumSamples
 
-    private typealias Fetch = @Sendable (_ pcm16: Data) async throws -> [SpeakerPhrase]
+    private typealias Fetch = @Sendable (_ audio: PCM16Audio) async throws -> [SpeakerPhrase]
 
     private struct Delivery: Sendable {
         let result: VoiceCheckResult
@@ -46,9 +46,7 @@ public actor VoiceCheck {
     }
 
     private nonisolated let watch: VoiceWatch
-    private let profile: VoiceProfile
-    private let store: VoiceProfileStore
-    private let startedAt: Date
+    private let voice: OwnVoice
     private let onFailure: @Sendable (VoiceFilterStage, any Error) -> Void
     private let clock: VoiceCheckClock
     private var state = State.capturing
@@ -64,17 +62,13 @@ public actor VoiceCheck {
     private var labelRequest: VoiceLabelRequest?
     private var recording: VoiceRecording?
 
-    public init(profile: VoiceProfile, store: VoiceProfileStore, startedAt: Date,
-                onFailure: @escaping @Sendable (VoiceFilterStage, any Error) -> Void) throws {
-        self.init(profile: profile, store: store, startedAt: startedAt, onFailure: onFailure,
-                  watch: VoiceWatch(modelURL: try SpeakerEmbedder.requireModelURL(), profile: profile.trustedMean), clock: .continuous)
+    public init(voice: OwnVoice, onFailure: @escaping @Sendable (VoiceFilterStage, any Error) -> Void) throws {
+        self.init(voice: voice, onFailure: onFailure,
+                  watch: VoiceWatch(modelURL: try SpeakerEmbedder.requireModelURL(), ownVoice: voice.embedding), clock: .continuous)
     }
 
-    init(profile: VoiceProfile, store: VoiceProfileStore, startedAt: Date,
-         onFailure: @escaping @Sendable (VoiceFilterStage, any Error) -> Void, watch: VoiceWatch, clock: VoiceCheckClock) {
-        self.profile = profile
-        self.store = store
-        self.startedAt = startedAt
+    init(voice: OwnVoice, onFailure: @escaping @Sendable (VoiceFilterStage, any Error) -> Void, watch: VoiceWatch, clock: VoiceCheckClock) {
+        self.voice = voice
         self.onFailure = onFailure
         self.clock = clock
         self.watch = watch
@@ -90,10 +84,10 @@ public actor VoiceCheck {
 
     public nonisolated func append(_ pcm16: Data) { watch.append(pcm16) }
 
-    public func finish(fetch: @escaping @Sendable (_ pcm16: Data) async throws -> [SpeakerPhrase]) {
+    public func finish(fetch: @escaping @Sendable (_ audio: PCM16Audio) async throws -> [SpeakerPhrase]) {
         watch.finish()
         guard case .capturing = state else { return }
-        guard profile.isTrusted else {
+        guard voice.isTrusted else {
             state = .decided(.undecided)
             return
         }
@@ -115,7 +109,7 @@ public actor VoiceCheck {
 
     public func resolve(everyone: String, linesAreSpeakerTurns: Bool, waitingUpTo budget: Duration) async throws -> VoiceCheckResult {
         try Task.checkCancellation()
-        guard store.isCurrent(startedAt: startedAt) else {
+        guard voice.isCurrent else {
             cancel()
             throw CancellationError()
         }
@@ -154,7 +148,7 @@ public actor VoiceCheck {
                 Task { await self.cancel() }
             }
         }
-        guard !Task.isCancelled, store.isCurrent(startedAt: startedAt) else {
+        guard !Task.isCancelled, voice.isCurrent else {
             cancel()
             throw CancellationError()
         }
@@ -221,7 +215,7 @@ public actor VoiceCheck {
     private func deadlinePassed() {
         switch state {
         case .waitingForCheck(let everyone, let voices):
-            guard store.isCurrent(startedAt: startedAt) else { return cancel() }
+            guard voice.isCurrent else { return cancel() }
             checking?.cancel()
             complete(delivery(everyone: everyone, text: everyone, outcome: .undecided, learning: voices.teaches))
         case .resolving:
@@ -245,7 +239,7 @@ public actor VoiceCheck {
         case .waitingForCheck(let everyone, let voices): waiting = (everyone, voices)
         default: return
         }
-        guard store.isCurrent(startedAt: startedAt) else {
+        guard voice.isCurrent else {
             if waiting != nil { cancel() }
             return
         }
@@ -270,12 +264,10 @@ public actor VoiceCheck {
         self.labelRequest = labelRequest
         state = .requested
         requestedAt = clock.now()
-        let pcm = recording.audio.pcm
+        let audio = recording.audio.pcm
         fetching = Task { [weak self, clock] in
             do {
-                let pcm16 = await pcm.data()
-                try Task.checkCancellation()
-                let phrases = try await fetch(pcm16)
+                let phrases = try await fetch(audio)
                 await self?.receivedReply(at: clock.now())
                 return phrases
             } catch {
@@ -295,13 +287,13 @@ public actor VoiceCheck {
 
     private func receivedPhrases(_ phrases: [SpeakerPhrase]) {
         guard case .resolving(let everyone, let voices) = state else { return }
-        guard store.isCurrent(startedAt: startedAt) else { return cancel() }
+        guard voice.isCurrent else { return cancel() }
         let audio = recording!.audio
-        let profile = profile.trustedMean!
+        let ownVoice = voice.embedding!
         filtering = Task { [weak self] in
             do {
                 let filtered = try await VoiceFilter.apply(phrases, everyone: everyone, marksAnotherSpeaker: voices.marksAnotherSpeaker,
-                                                           audio: audio, profile: profile)
+                                                           audio: audio, ownVoice: ownVoice)
                 await self?.filtered(.success(filtered))
             } catch {
                 await self?.filtered(.failure(error))
@@ -311,7 +303,7 @@ public actor VoiceCheck {
 
     private func filtered(_ filtered: Result<(text: String, outcome: VoiceFilterOutcome), any Error>) {
         guard case .resolving(let everyone, let voices) = state else { return }
-        guard store.isCurrent(startedAt: startedAt) else { return cancel() }
+        guard voice.isCurrent else { return cancel() }
         let delivery: Delivery
         if let deadline = deliveryDeadline, clock.now() >= deadline {
             report(VoiceFilterError.deadlineExceeded)
@@ -350,13 +342,10 @@ public actor VoiceCheck {
             learning = Task { [self] in
                 defer { learning = nil }
                 do {
-                    let recording = try await watch.recording
-                    guard let candidate = try await recording.learningCandidate() else { return }
-                    try Task.checkCancellation()
-                    try await store.learn(candidate, startedAt: startedAt)
+                    try await voice.learn(from: watch.recording)
                 } catch is CancellationError {
                 } catch {
-                    guard store.isCurrent(startedAt: startedAt), !Task.isCancelled else { return }
+                    guard voice.isCurrent, !Task.isCancelled else { return }
                     onFailure(.learning, error)
                 }
             }
@@ -365,25 +354,24 @@ public actor VoiceCheck {
     }
 
     @concurrent public static func filter(pcm16: Data, phrases: [SpeakerPhrase]?, everyone: String, linesAreSpeakerTurns: Bool,
-                                         profile: VoiceProfile, store: VoiceProfileStore, startedAt: Date,
-                                         onFailure: @Sendable (VoiceFilterStage, any Error) -> Void) async -> VoiceCheckResult {
+                                         voice: OwnVoice, onFailure: @Sendable (VoiceFilterStage, any Error) -> Void) async -> VoiceCheckResult {
         func unfiltered(_ outcome: VoiceFilterOutcome) -> VoiceCheckResult {
             VoiceCheckResult(text: everyone, everyone: everyone, outcome: outcome, labelledReplyTime: nil, labelRequest: nil)
         }
-        guard store.isCurrent(startedAt: startedAt), !Task.isCancelled else { return unfiltered(.undecided) }
+        guard voice.isCurrent, !Task.isCancelled else { return unfiltered(.undecided) }
         guard pcm16.count / 2 <= VoiceWatch.maximumSamples else { return unfiltered(.tooLong) }
-        guard let reference = profile.trustedMean else { return unfiltered(.undecided) }
+        guard let ownVoice = voice.embedding else { return unfiltered(.undecided) }
         do {
             guard let phrases else { throw VoiceFilterError.voicesUnavailable }
             let audio = SpeakerAudio(embedder: try SpeakerEmbedder(modelURL: SpeakerEmbedder.requireModelURL()), pcm: PCM16Audio(pcm16))
             let voices = TranscriptVoices(everyone, linesAreSpeakerTurns: linesAreSpeakerTurns)
             let result = try await VoiceFilter.apply(phrases, everyone: everyone, marksAnotherSpeaker: voices.marksAnotherSpeaker,
-                                                     audio: audio, profile: reference)
-            guard store.isCurrent(startedAt: startedAt), !Task.isCancelled else { return unfiltered(.undecided) }
+                                                     audio: audio, ownVoice: ownVoice)
+            guard voice.isCurrent, !Task.isCancelled else { return unfiltered(.undecided) }
             return VoiceCheckResult(text: result.text, everyone: everyone, outcome: result.outcome, labelledReplyTime: nil,
                                     labelRequest: nil)
         } catch {
-            guard store.isCurrent(startedAt: startedAt), !Task.isCancelled else { return unfiltered(.undecided) }
+            guard voice.isCurrent, !Task.isCancelled else { return unfiltered(.undecided) }
             onFailure(.filter, error)
             return unfiltered(.failed)
         }

@@ -24,19 +24,18 @@ nonisolated public struct VoiceFilterOutcome: Sendable {
     static let tooLong = Self(path: .tooLong, labelCount: 0, droppedCount: 0)
     public static let undecided = Self(path: .undecided, labelCount: 0, droppedCount: 0)
     public static let failed = Self(path: .failed, labelCount: 0, droppedCount: 0)
-
 }
 
 extension VoiceFilter {
     @concurrent static func apply(_ phrases: [SpeakerPhrase], everyone: String, marksAnotherSpeaker: Bool, audio: SpeakerAudio,
-                                  profile: SpeakerEmbedding) async throws -> (text: String, outcome: VoiceFilterOutcome)
+                                  ownVoice: SpeakerEmbedding) async throws -> (text: String, outcome: VoiceFilterOutcome)
     {
         let labels = labels(in: phrases)
         var embeddings: [Int: SpeakerEmbedding] = [:]
-        for label in labels where label.isJudged {
-            embeddings[label.speaker] = try await audio.embedding(of: label.evidenceSamples(sampleRate: KaldiFilterbank.sampleRate))
+        for label in labels where label.isJudged && labels.count > 1 {
+            embeddings[label.speaker] = try await audio.embedding(of: label.evidenceSamples(sampleRate: SpeakerEmbedder.sampleRate))
         }
-        guard let kept = keptSpeakers(of: labels, embeddings: embeddings, profile: profile, dropsUnjudged: marksAnotherSpeaker) else {
+        guard let kept = keptSpeakers(of: labels, embeddings: embeddings, ownVoice: ownVoice, dropsUnjudged: marksAnotherSpeaker) else {
             return (everyone, VoiceFilterOutcome(path: .keptEveryone, labelCount: labels.count, droppedCount: 0))
         }
         return (text(of: phrases, keeping: kept), VoiceFilterOutcome(path: .filtered, labelCount: labels.count,

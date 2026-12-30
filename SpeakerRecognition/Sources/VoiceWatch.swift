@@ -7,8 +7,8 @@ nonisolated struct VoicedPieceSegmenter: Sendable {
     static let hopLength = 160
     private static let warmupFrames = 50
     private static let closingGapFrames = 40
-    private static let maximumPieceSamples = 10 * KaldiFilterbank.sampleRate
-    private static let minimumPieceSamples = KaldiFilterbank.sampleRate
+    private static let maximumPieceSamples = 10 * SpeakerEmbedder.sampleRate
+    private static let minimumPieceSamples = SpeakerEmbedder.sampleRate
     private static let floorLevel: Float = -100
     private static let binWidth: Float = 0.5
     private static let speechShare: Float = 0.35
@@ -88,7 +88,7 @@ nonisolated struct VoicedPiece: Sendable {
 }
 
 nonisolated final class VoiceWatch: Sendable {
-    static let maximumSamples = 600 * KaldiFilterbank.sampleRate
+    static let maximumSamples = 600 * SpeakerEmbedder.sampleRate
 
     private enum Input: Sendable {
         case audio(Data)
@@ -99,10 +99,10 @@ nonisolated final class VoiceWatch: Sendable {
     private let admittedBytes = OSAllocatedUnfairLock(initialState: 0)
     private let listening: Task<VoiceRecording, any Error>
 
-    init(modelURL: URL, profile: SpeakerEmbedding?) {
+    init(modelURL: URL, ownVoice: SpeakerEmbedding?) {
         let (stream, input) = AsyncStream<Input>.makeStream()
         self.input = input
-        listening = Task { try await Self.listen(to: stream, modelURL: modelURL, profile: profile) }
+        listening = Task { try await Self.listen(to: stream, modelURL: modelURL, ownVoice: ownVoice) }
     }
 
     init(listening: Task<VoiceRecording, any Error>) {
@@ -137,8 +137,8 @@ nonisolated final class VoiceWatch: Sendable {
         get async throws { try await listening.value }
     }
 
-    @concurrent private static func listen(to stream: AsyncStream<Input>, modelURL: URL, profile: SpeakerEmbedding?) async throws -> VoiceRecording {
-        var listener = VoiceListener(embedder: try SpeakerEmbedder(modelURL: modelURL), profile: profile)
+    @concurrent private static func listen(to stream: AsyncStream<Input>, modelURL: URL, ownVoice: SpeakerEmbedding?) async throws -> VoiceRecording {
+        var listener = VoiceListener(embedder: try SpeakerEmbedder(modelURL: modelURL), ownVoice: ownVoice)
         for await chunk in stream {
             try Task.checkCancellation()
             switch chunk {
@@ -152,20 +152,19 @@ nonisolated final class VoiceWatch: Sendable {
 }
 
 nonisolated struct VoiceListener: Sendable {
+    private static let stepSamples = SpeakerEmbedder.sampleRate
+
     private let embedder: SpeakerEmbedder
+    private let ownVoice: SpeakerEmbedding?
     private var pcm = PCM16Audio()
     private var segmenter = VoicedPieceSegmenter()
     private var pieces: [VoicedPiece] = []
-    private var isComplete = true
-    private let profile: SpeakerEmbedding?
     private var windows: [VoicedPiece] = []
-    private var nextWindowStart = 0
-    private static let windowSamples = 2 * KaldiFilterbank.sampleRate
-    private static let stepSamples = KaldiFilterbank.sampleRate
+    private var isComplete = true
 
-    init(embedder: SpeakerEmbedder, profile: SpeakerEmbedding?) {
+    init(embedder: SpeakerEmbedder, ownVoice: SpeakerEmbedding?) {
         self.embedder = embedder
-        self.profile = profile
+        self.ownVoice = ownVoice
     }
 
     mutating func append(_ chunk: Data) async throws {
@@ -175,22 +174,30 @@ nonisolated struct VoiceListener: Sendable {
             return
         }
         pcm.append(chunk)
-        for piece in segmenter.append(PCM16Samples.floats(chunk)) {
-            try await appendWindows(in: piece)
-            pieces.append(VoicedPiece(samples: piece, embedding: try await embedder.embedding(of: pcm.samples(in: piece))))
-        }
-        if let piece = segmenter.currentPiece { try await appendWindows(in: piece) }
+        for piece in segmenter.append(PCM16Samples.floats(chunk)) { try await close(piece) }
+        if let piece = segmenter.currentPiece { try await listen(to: piece) }
     }
 
-    private mutating func appendWindows(in piece: Range<Int>) async throws {
-        var start = max(nextWindowStart, piece.lowerBound)
-        while start + Self.windowSamples <= piece.upperBound {
+    private mutating func listen(to piece: Range<Int>) async throws {
+        var start = max(piece.lowerBound, windows.last.map { $0.samples.lowerBound + Self.stepSamples } ?? 0)
+        while start + SpeakerEmbedder.windowSamples <= piece.upperBound {
             try Task.checkCancellation()
-            let range = start..<start + Self.windowSamples
-            windows.append(VoicedPiece(samples: range, embedding: try await embedder.embedding(of: pcm.samples(in: range))))
+            windows.append(try await embedded(start..<start + SpeakerEmbedder.windowSamples))
             start += Self.stepSamples
         }
-        nextWindowStart = start
+    }
+
+    private mutating func close(_ piece: Range<Int>) async throws {
+        try await listen(to: piece)
+        var heard = windows.filter { $0.samples.lowerBound >= piece.lowerBound }
+        if heard.last?.samples.upperBound != piece.upperBound {
+            heard.append(try await embedded(max(piece.lowerBound, piece.upperBound - SpeakerEmbedder.windowSamples)..<piece.upperBound))
+        }
+        pieces.append(VoicedPiece(samples: piece, embedding: SpeakerEmbedding.mean(of: heard.map(\.embedding))!))
+    }
+
+    private func embedded(_ range: Range<Int>) async throws -> VoicedPiece {
+        VoicedPiece(samples: range, embedding: try await embedder.embedding(ofWindow: pcm.samples(in: range)))
     }
 
     mutating func exceedLimit() {
@@ -201,44 +208,38 @@ nonisolated struct VoiceListener: Sendable {
     }
 
     mutating func finish() async throws -> VoiceRecording {
-        guard isComplete else { return VoiceRecording(audio: SpeakerAudio(embedder: embedder, pcm: pcm), pieces: [], isComplete: false, windows: [], profile: profile) }
-        if let piece = segmenter.finish() {
-            pieces.append(VoicedPiece(samples: piece, embedding: try await embedder.embedding(of: pcm.samples(in: piece))))
-        }
-        return VoiceRecording(audio: SpeakerAudio(embedder: embedder, pcm: pcm), pieces: pieces, isComplete: true, windows: windows, profile: profile)
+        if isComplete, let piece = segmenter.finish() { try await close(piece) }
+        return VoiceRecording(audio: SpeakerAudio(embedder: embedder, pcm: pcm), pieces: pieces, isComplete: isComplete, windows: windows,
+                              ownVoice: ownVoice)
     }
 }
 
 nonisolated struct VoiceRecording: Sendable {
-    static let minimumLearningSamples = 5 * KaldiFilterbank.sampleRate
+    static let minimumLearningSamples = 5 * SpeakerEmbedder.sampleRate
+    private static let samePieceThreshold: Float = 0.35
+    private static let otherWindowThreshold: Float = 0.35
+    private static let windowSupportThreshold: Float = 0.5
+    private static let differentWindowThreshold: Float = 0.2
 
     let audio: SpeakerAudio
     let pieces: [VoicedPiece]
     let isComplete: Bool
     let windows: [VoicedPiece]
-    let profile: SpeakerEmbedding?
-    private static let profileMismatchThreshold: Float = 0.2
-    private static let windowSupportThreshold: Float = 0.5
-    private static let differentWindowThreshold: Float = 0.05
+    let ownVoice: SpeakerEmbedding?
 
-    var otherVoiceHeard: Bool { Self.incoherentCount(in: pieces, threshold: VoiceFilter.sameVoiceThreshold) > 0 }
-
-    private static func incoherentCount(in pieces: [VoicedPiece], threshold: Float) -> Int {
-        guard pieces.count >= 2 else { return 0 }
-        return pieces.indices.count { index in
+    var otherVoiceHeard: Bool {
+        guard pieces.count >= 2 else { return false }
+        return pieces.indices.contains { index in
             var others = pieces
             others.remove(at: index)
-            guard let reference = SpeakerEmbedding.mean(of: others.map(\.embedding), weights: others.map { Float($0.samples.count) }) else {
-                return false
-            }
-            return pieces[index].embedding.similarity(to: reference) < threshold
+            return pieces[index].embedding.similarity(to: Self.voice(of: others)) < Self.samePieceThreshold
         }
     }
 
     var requestsLabels: Bool {
-        guard let profile else { return otherVoiceHeard }
-        guard (pieces + windows).contains(where: { $0.embedding.similarity(to: profile) >= VoiceFilter.sameVoiceThreshold }) else { return false }
-        return otherVoiceHeard || windows.count(where: { $0.embedding.similarity(to: profile) < Self.profileMismatchThreshold }) >= 2
+        guard let ownVoice else { return otherVoiceHeard }
+        guard (pieces + windows).contains(where: { $0.embedding.similarity(to: ownVoice) >= VoiceFilter.ownVoiceThreshold }) else { return false }
+        return otherVoiceHeard || windows.count(where: { $0.embedding.similarity(to: ownVoice) < Self.otherWindowThreshold }) >= 2
     }
 
     var containsMixedVoices: Bool {
@@ -255,13 +256,17 @@ nonisolated struct VoiceRecording: Sendable {
         }
     }
 
-    @concurrent func learningCandidate() async throws -> SpeakerEmbedding? {
+    var learningSample: SpeakerEmbedding? {
         guard isComplete, !containsMixedVoices, pieces.reduce(0, { $0 + $1.samples.count }) >= Self.minimumLearningSamples else { return nil }
-        return try await audio.embedding(of: pieces.map(\.samples))
+        return Self.voice(of: pieces)
+    }
+
+    private static func voice(of pieces: [VoicedPiece]) -> SpeakerEmbedding {
+        SpeakerEmbedding.mean(of: pieces.map(\.embedding), weights: pieces.map { Float($0.samples.count) })!
     }
 }
 
-nonisolated struct PCM16Audio: Sendable {
+public nonisolated struct PCM16Audio: Sendable {
     private var chunks: [Data] = []
     private var starts: [Int] = []
     private(set) var sampleCount = 0
@@ -277,7 +282,7 @@ nonisolated struct PCM16Audio: Sendable {
         sampleCount += pcm.count / 2
     }
 
-    @concurrent func data() async -> Data {
+    @concurrent public func data() async -> Data {
         chunks.reduce(into: Data(capacity: sampleCount * 2)) { $0.append($1) }
     }
 
@@ -302,10 +307,6 @@ nonisolated struct SpeakerAudio: Sendable {
     let pcm: PCM16Audio
 
     @concurrent func embedding(of ranges: [Range<Int>]) async throws -> SpeakerEmbedding {
-        var audio: [Float] = []
-        for range in ranges where audio.count < SpeakerEmbedder.windowSamples {
-            audio += pcm.samples(in: range.lowerBound..<min(range.upperBound, range.lowerBound + SpeakerEmbedder.windowSamples - audio.count))
-        }
-        return try await embedder.embedding(of: audio)
+        try await embedder.embedding(of: ranges.flatMap(pcm.samples))
     }
 }

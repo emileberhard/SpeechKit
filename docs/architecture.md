@@ -295,23 +295,21 @@ would need per-member consent.
 ## Speaker recognition
 
 `SpeakerRecognition` is an optional product depending on `SpeechKit` only for
-`SpeakerPhrase`. It owns the WeSpeaker model and conversion, filterbank,
+`SpeakerPhrase`. It owns the ReDimNet2+ model and conversion,
 watcher, filtering thresholds, profile learning and its local file store, and
-history replay. Apps supply the isolated account directory and decode history
-to 16 kHz mono PCM16. They own settings, synchronization, diagnostics and
+history replay. Apps supply the isolated account directory and history as
+16 kHz mono PCM16. They own settings, synchronization, diagnostics and
 where unfiltered text is retained. The model loads through `Bundle.module`;
 its compiled resource is copied unchanged so SwiftPM never compiles an
-mlpackage in its build sandbox. Its CC-BY-4.0 notice travels in the resource
+mlpackage in its build sandbox. Its Apache-2.0 notice travels in the resource
 bundle. The core phrase carries speaker, text and word spans from audio start;
 provider wire representations stay at their boundaries.
 
 A separate product keeps the model out of consumers that need only speech
 transport. Copying the engine into each app would give calibration and model
 versions multiple owners; placing it in the core would add its model to every
-consumer. A separate repository has no present benefit over a target. Profile
-encoding and model version remain unchanged so existing installations keep
-their learned voice. The extraction preserves rules and thresholds; calibration
-changes are separate work. See [speaker recognition](speaker-recognition.md)
+consumer. A separate repository has no present benefit over a target. A new
+model discards the profile and relearns it from the user's recordings. See [speaker recognition](speaker-recognition.md)
 for model provenance, rules and calibration.
 
 `VoiceCheck` owns the watch, label fetch, delivery race and post-delivery

@@ -76,7 +76,7 @@ See [integration setup](docs/api-guide.md#integration-tests) and
 ## License and security
 
 [MIT](LICENSE). The optional speaker model retains its
-[CC-BY-4.0 notice](SpeakerRecognition/Sources/Resources/NOTICE.md). The SpeechKit name is descriptive; this license grants no right
+[Apache 2.0 notice](SpeakerRecognition/Sources/Resources/NOTICE.md). The SpeechKit name is descriptive; this license grants no right
 to imply endorsement by its author. [PRIVACY.md](PRIVACY.md) describes data flows.
 Report vulnerabilities privately through
 [GitHub security advisories](https://github.com/emileberhard/SpeechKit/security/advisories/new).

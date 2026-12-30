@@ -3,52 +3,38 @@ import os
 
 nonisolated public struct VoiceProfile: Codable, Equatable, Sendable {
     static let capacity = 24
-    private static let minimumSupport = 5
-    private static let learningThreshold: Float = 0.5
+    static let minimumSupport = 5
+    private static let agreementThreshold: Float = 0.5
+    private static let conflictThreshold: Float = 0.35
 
     let modelVersion: String
     let createdAt: Date
     private(set) var samples: [SpeakerEmbedding] = []
     private(set) var historySince: Date?
+    private(set) var searchedRecordings: Int?
 
     init(modelVersion: String, createdAt: Date) {
         self.modelVersion = modelVersion
         self.createdAt = createdAt
     }
 
-    public init(from decoder: any Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        modelVersion = try values.decode(String.self, forKey: .modelVersion)
-        createdAt = try values.decode(Date.self, forKey: .createdAt)
-        historySince = try values.decodeIfPresent(Date.self, forKey: .historySince)
-        if values.contains(.samples) {
-            samples = try values.decode([SpeakerEmbedding].self, forKey: .samples)
-        } else {
-            enum Legacy: CodingKey { case candidates, exemplars, recentMatches }
-            let old = try decoder.container(keyedBy: Legacy.self)
-            let matches = try old.decode([Bool].self, forKey: .recentMatches)
-            let exemplars = try old.decode([SpeakerEmbedding].self, forKey: .exemplars)
-            let candidates = try old.decode([SpeakerEmbedding].self, forKey: .candidates)
-            if matches.count == 10 && matches.count(where: { $0 }) <= matches.count / 2 {
-                historySince = createdAt
-            } else {
-                samples = exemplars + candidates
-            }
-        }
+    public var isTrusted: Bool { trustedMean != nil }
+
+    public var reference: OwnVoiceReference? {
+        trustedMean.map { OwnVoiceReference(modelVersion: modelVersion, embedding: $0) }
     }
 
-    public var learnedSince: Date { historySince ?? createdAt }
-    public var isTrusted: Bool { trustedMean != nil }
+    var learnedSince: Date { historySince ?? createdAt }
 
     var trustedMean: SpeakerEmbedding? {
         let required = max(Self.minimumSupport, samples.count / 2 + 1)
         guard samples.count >= required else { return nil }
         let majority = samples.map { sample in
-            (sample: sample, support: samples.count { sample.similarity(to: $0) >= Self.learningThreshold })
+            (sample: sample, support: samples.count { sample.similarity(to: $0) >= Self.agreementThreshold })
         }.filter { $0.support >= required }
         let consistent = majority.filter { candidate in
             majority.allSatisfy { other in
-                candidate.support > other.support || candidate.sample.similarity(to: other.sample) >= VoiceFilter.sameVoiceThreshold
+                candidate.support > other.support || candidate.sample.similarity(to: other.sample) >= Self.conflictThreshold
             }
         }
         guard consistent.count >= required else { return nil }
@@ -59,9 +45,15 @@ nonisolated public struct VoiceProfile: Codable, Equatable, Sendable {
         samples = Array((samples + [sample]).suffix(Self.capacity))
     }
 
-    mutating func learnHistory(_ history: [VoiceHistoryCandidate]) {
-        samples = Array((history.map(\.embedding) + samples).suffix(Self.capacity))
-        historySince = history.map(\.startedAt).min() ?? createdAt
+    mutating func adopt(_ history: [VoiceHistory.Sample]) {
+        var rebuilt = self
+        rebuilt.samples = history.map(\.embedding)
+        rebuilt.historySince = history.map(\.startedAt).min()
+        if rebuilt.isTrusted { self = rebuilt }
+    }
+
+    mutating func searched(_ recordings: Int) {
+        searchedRecordings = recordings
     }
 }
 
@@ -74,7 +66,6 @@ public actor VoiceProfileStore {
     private nonisolated let lifetime = OSAllocatedUnfairLock(initialState: Lifetime())
     private let url: URL
     private var cached: VoiceProfile?
-    private var forgottenAt: Date?
 
     public init(accountDirectory: URL) {
         url = accountDirectory.appendingPathComponent("VoiceProfile.json", isDirectory: false)
@@ -84,35 +75,32 @@ public actor VoiceProfileStore {
         try loaded()
     }
 
-    func learn(_ candidate: SpeakerEmbedding, startedAt: Date) throws {
+    public func voice(startedAt: Date) throws -> OwnVoice {
+        OwnVoice(embedding: try loaded().trustedMean, store: self, startedAt: startedAt)
+    }
+
+    func learn(_ sample: SpeakerEmbedding, startedAt: Date) throws {
         try Task.checkCancellation()
         guard isCurrent(startedAt: startedAt) else { return }
         var profile = try loaded()
-        profile.learn(candidate)
+        profile.learn(sample)
         try write(profile)
         cached = profile
     }
 
-    public func beginHistory() throws -> VoiceHistoryWindow? {
-        var profile = try loaded()
-        guard profile.historySince == nil else { return nil }
-        guard !profile.isTrusted else {
-            profile.learnHistory([])
-            try write(profile)
-            cached = profile
-            return nil
-        }
-        return VoiceHistoryWindow(start: forgottenAt ?? .distantPast, end: profile.createdAt)
-    }
-
-    public func learnHistory(_ candidates: [VoiceHistoryCandidate], in window: VoiceHistoryWindow) throws -> VoiceProfile? {
-        var profile = try loaded()
-        guard profile.createdAt == window.end, profile.historySince == nil else { return nil }
-        let eligible = candidates.filter { $0.startedAt >= forgottenAt ?? .distantPast }
-        profile.learnHistory(profile.isTrusted ? [] : eligible)
-        try write(profile)
-        cached = profile
-        return profile
+    public func learn(from recordings: [VoiceHistoryRecording]) async throws -> VoiceHistory? {
+        let profile = try loaded()
+        guard !profile.isTrusted else { return nil }
+        let eligible = recordings.filter { $0.isEligible && isCurrent(startedAt: $0.startedAt) }
+        guard eligible.count >= max(VoiceProfile.minimumSupport, 2 * (profile.searchedRecordings ?? 0)) else { return nil }
+        let history = try await VoiceHistory.search(eligible) { self.isCurrent(startedAt: $0) }
+        var current = try loaded()
+        guard !current.isTrusted else { return nil }
+        current.adopt(history.samples.filter { isCurrent(startedAt: $0.startedAt) })
+        if history.isComplete { current.searched(eligible.count { isCurrent(startedAt: $0.startedAt) }) }
+        try write(current)
+        cached = current
+        return history
     }
 
     public nonisolated func retire() {
@@ -125,7 +113,6 @@ public actor VoiceProfileStore {
 
     public func forget(learnedBefore date: Date) throws {
         lifetime.withLock { $0.forgottenAt = max($0.forgottenAt ?? date, date) }
-        forgottenAt = max(forgottenAt ?? date, date)
         guard try loaded().learnedSince < date else { return }
         try discard(createdAt: date)
     }
@@ -134,15 +121,17 @@ public actor VoiceProfileStore {
         if let cached { return cached }
         guard FileManager.default.fileExists(atPath: url.path) else { return remember(VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion, createdAt: .now)) }
         let data = try Data(contentsOf: url)
-        guard let stored = try? JSONDecoder().decode(VoiceProfile.self, from: data) else {
+        struct Origin: Decodable { let modelVersion: String }
+        do {
+            guard try JSONDecoder().decode(Origin.self, from: data).modelVersion == SpeakerEmbedder.modelVersion else {
+                try discard(createdAt: .now)
+                return try loaded()
+            }
+            return remember(try JSONDecoder().decode(VoiceProfile.self, from: data))
+        } catch is DecodingError {
             try discard(createdAt: .now)
             throw VoiceFilterError.profileUnreadable
         }
-        guard stored.modelVersion == SpeakerEmbedder.modelVersion else {
-            try discard(createdAt: .now)
-            return try loaded()
-        }
-        return remember(stored)
     }
 
     private func discard(createdAt date: Date) throws {

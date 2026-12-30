@@ -7,8 +7,6 @@ import Testing
 enum SpeakerFixtures {
     struct Reference: Decodable {
         let modelVersion: String
-        let syntheticFbankRows: [String: [Float]]
-        let syntheticFbankFrameCount: Int
         let embeddings: [String: [Float]]
     }
 
@@ -66,7 +64,7 @@ enum SpeakerFixtures {
 }
 
 nonisolated private func axis(_ index: Int, _ weight: Float = 1, plus other: Int? = nil, _ otherWeight: Float = 0) -> SpeakerEmbedding {
-    var values = [Float](repeating: 0, count: 256)
+    var values = [Float](repeating: 0, count: 192)
     values[index] = weight
     if let other { values[other] += otherWeight }
     return SpeakerEmbedding(normalizing: values)
@@ -74,30 +72,12 @@ nonisolated private func axis(_ index: Int, _ weight: Float = 1, plus other: Int
 
 @Suite("Speaker model")
 struct SpeakerModelTests {
-    @Test func theFilterbankMatchesKaldiOnTheReferenceSignal() throws {
-        let reference = try SpeakerFixtures.reference()
-        let samples = (0..<16_000).map { n -> Float in
-            let n = Double(n)
-            let noise = Double((Int(n) * 7_919) % 1_000) / 1_000 - 0.5
-            return Float(0.3 * sin(2 * .pi * 220 * n / 16_000) + 0.2 * sin(2 * .pi * 1_375 * n / 16_000 + 0.5) + 0.05 * noise)
-        }
-        let features = try KaldiFilterbank.features(of: samples)
-        let bins = try #require(reference.syntheticFbankRows.values.first).count
-        try #require(bins > 0 && features.count == reference.syntheticFbankFrameCount * bins)
-        for (row, expected) in reference.syntheticFbankRows {
-            let start = try #require(Int(row)) * bins
-            try #require(expected.count == bins)
-            let produced = features[start..<start + bins]
-            #expect(zip(produced, expected).allSatisfy { abs($0 - $1) < 0.01 }, "row \(row)")
-        }
-    }
-
     @Test func theBundledModelEmbedsSpeechLikeTheReference() async throws {
         let reference = try SpeakerFixtures.reference()
         #expect(reference.modelVersion == SpeakerEmbedder.modelVersion)
         let embedder = try SpeakerFixtures.embedder()
         for (name, expected) in reference.embeddings {
-            let produced = try await embedder.embedding(of: Array(try SpeakerFixtures.speech(name).prefix(SpeakerEmbedder.windowSamples)))
+            let produced = try await embedder.embedding(ofWindow: Array(try SpeakerFixtures.speech(name).prefix(SpeakerEmbedder.windowSamples)))
             #expect(produced.similarity(to: SpeakerEmbedding(normalizing: expected)) >= 0.99, "\(name)")
         }
     }
@@ -105,7 +85,7 @@ struct SpeakerModelTests {
 
 @Suite("Voice watch")
 struct VoiceWatchTests {
-    @Test func piecesEndAtPausesAndAtTheWindow() {
+    @Test func piecesEndAtPausesAndAfterTenSeconds() {
         var signal = [Float](repeating: 0.001, count: 16_000)
         for _ in 0..<3 {
             signal += (0..<32_000).map { 0.3 * sin(Float($0) * 0.2) }
@@ -129,9 +109,9 @@ struct VoiceWatchTests {
         let embedder = try SpeakerFixtures.embedder()
         let mine = try SpeakerFixtures.continuousSpeech("en-teen-note")
         let other = try SpeakerFixtures.continuousSpeech("en-landlord-email")
-        let profile = try await embedder.embedding(of: mine)
+        let ownVoice = try await embedder.embedding(of: mine)
         let mix = Array(other.prefix(64_000)) + Array(mine.prefix(Int(ownSeconds * 16_000)))
-        var listener = VoiceListener(embedder: embedder, profile: profile)
+        var listener = VoiceListener(embedder: embedder, ownVoice: ownVoice)
         let pcm = SpeakerFixtures.pcm16(mix)
         for start in stride(from: 0, to: pcm.count, by: 3_200) {
             try await listener.append(pcm.subdata(in: start..<min(start + 3_200, pcm.count)))
@@ -140,7 +120,7 @@ struct VoiceWatchTests {
         #expect(recording.pieces.count == 1)
         #expect(recording.requestsLabels)
         #expect(recording.containsMixedVoices)
-        #expect(try await recording.learningCandidate() == nil)
+        #expect(recording.learningSample == nil)
     }
 
     @Test(arguments: [1, 2])
@@ -152,9 +132,9 @@ struct VoiceWatchTests {
         }
         let recording = VoiceRecording(audio: SpeakerAudio(embedder: embedder, pcm: PCM16Audio(pcm)),
                                        pieces: [VoicedPiece(samples: 0..<128_000, embedding: axis(0))], isComplete: true,
-                                       windows: windows, profile: axis(0))
+                                       windows: windows, ownVoice: axis(0))
         #expect(!recording.containsMixedVoices)
-        #expect(try await recording.learningCandidate() != nil)
+        #expect(recording.learningSample != nil)
     }
 
     @Test func aDifferentSpeakerCanBecomeTheMajority() async throws {
@@ -163,13 +143,13 @@ struct VoiceWatchTests {
         #expect(profile.isTrusted)
         let embedder = try SpeakerFixtures.embedder()
         let other = try SpeakerFixtures.speech("en-developer-message")
-        var listener = VoiceListener(embedder: embedder, profile: profile.trustedMean)
+        var listener = VoiceListener(embedder: embedder, ownVoice: profile.trustedMean)
         try await listener.append(SpeakerFixtures.pcm16(other))
         let recording = try await listener.finish()
         #expect(!recording.requestsLabels)
         #expect(!recording.containsMixedVoices)
-        let candidate = try #require(try await recording.learningCandidate())
-        #expect(candidate.similarity(to: try #require(profile.trustedMean)) < VoiceFilter.sameVoiceThreshold)
+        let candidate = try #require(recording.learningSample)
+        #expect(candidate.similarity(to: try #require(profile.trustedMean)) < 0.35)
         for _ in 0..<11 { profile.learn(candidate) }
         #expect(try #require(profile.trustedMean).similarity(to: axis(0)) > 0.99)
         profile.learn(candidate)
@@ -181,7 +161,7 @@ struct VoiceWatchTests {
     @Test func anotherVoiceIsHeardOnlyWhenOneSpeaks() async throws {
         let modelURL = try SpeakerFixtures.modelURL()
         func watch(_ names: [String]) async throws -> VoiceRecording {
-            let watch = VoiceWatch(modelURL: modelURL, profile: nil)
+            let watch = VoiceWatch(modelURL: modelURL, ownVoice: nil)
             var samples: [Float] = []
             for name in names { samples += try SpeakerFixtures.speech(name) + SpeakerFixtures.silence }
             let pcm = SpeakerFixtures.pcm16(samples)
@@ -193,11 +173,11 @@ struct VoiceWatchTests {
         let one = try await watch(["en-developer-message", "en-short-long-rushed"])
         #expect(one.isComplete && one.pieces.count >= 2)
         #expect(!one.otherVoiceHeard)
-        #expect(try await one.learningCandidate() != nil)
+        #expect(one.learningSample != nil)
 
         let two = try await watch(["en-teen-note", "en-landlord-email"])
-        #expect(two.otherVoiceHeard)
-        #expect(try await two.learningCandidate() == nil)
+        #expect(two.containsMixedVoices)
+        #expect(two.learningSample == nil)
 
         let interrupted = try await watch(["en-short-long-rushed", "en-teen-note"])
         #expect(interrupted.otherVoiceHeard)
@@ -238,9 +218,9 @@ struct VoiceFilterTests {
         #expect(VoiceFilter.labels(in: [invalid]) == [SpeakerLabel(speaker: 1, speechMilliseconds: 0, evidence: [])])
     }
 
-    @Test func evidenceStopsAtTheModelWindow() {
+    @Test func evidenceStopsAtSixSeconds() {
         let label = VoiceFilter.labels(in: [SpeakerPhrase(speaker: 0, text: "a", words: [.milliseconds(0) ..< .milliseconds(6000), .milliseconds(7000) ..< .milliseconds(13000)])])[0]
-        #expect(label.evidence.reduce(0) { $0 + $1.count } == 10_000)
+        #expect(label.evidence.reduce(0) { $0 + $1.count } == 6_000)
     }
 
     @Test func shortTurnsNeedAStrongAnchorAndTwoClearRejections() {
@@ -254,14 +234,14 @@ struct VoiceFilterTests {
         let embeddings = [
             0: axis(0, 0.8, plus: 9, 0.6),
             1: axis(1, 1, plus: 0, 0.1),
-            2: axis(2, 1, plus: 0, 0.3),
+            2: axis(2, 1, plus: 0, 0.35),
             3: axis(3),
             4: axis(0, 0.4, plus: 4, 0.9165),
         ]
-        #expect(VoiceFilter.keptSpeakers(of: labels, embeddings: embeddings, profile: axis(0), dropsUnjudged: false) == [0, 2, 3, 4])
-        #expect(VoiceFilter.keptSpeakers(of: labels, embeddings: embeddings, profile: axis(0), dropsUnjudged: true) == [0, 2, 4])
+        #expect(VoiceFilter.keptSpeakers(of: labels, embeddings: embeddings, ownVoice: axis(0), dropsUnjudged: false) == [0, 2, 3, 4])
+        #expect(VoiceFilter.keptSpeakers(of: labels, embeddings: embeddings, ownVoice: axis(0), dropsUnjudged: true) == [0, 2, 4])
         for dropsUnjudged in [false, true] {
-            #expect(VoiceFilter.keptSpeakers(of: Array(labels.dropFirst()), embeddings: embeddings, profile: axis(0),
+            #expect(VoiceFilter.keptSpeakers(of: Array(labels.dropFirst()), embeddings: embeddings, ownVoice: axis(0),
                                              dropsUnjudged: dropsUnjudged) == nil)
         }
     }
@@ -269,7 +249,7 @@ struct VoiceFilterTests {
     @Test func anotherPersonIsDroppedAndShortLabelsAreKept() {
         let phrases = [phrase(0, "Mine.", seconds: 5), phrase(1, "Theirs.", seconds: 3, at: 6_000), phrase(2, "Hm?", seconds: 1, at: 10_000)]
         let labels = VoiceFilter.labels(in: phrases)
-        let kept = VoiceFilter.keptSpeakers(of: labels, embeddings: [0: axis(0), 1: axis(1)], profile: axis(0), dropsUnjudged: false)
+        let kept = VoiceFilter.keptSpeakers(of: labels, embeddings: [0: axis(0), 1: axis(1)], ownVoice: axis(0), dropsUnjudged: false)
         #expect(kept == [0, 2])
         #expect(VoiceFilter.text(of: phrases, keeping: kept ?? []) == "Mine. Hm?")
     }
@@ -297,7 +277,7 @@ struct VoiceFilterTests {
     ] as [(String, [Int: SpeakerEmbedding])])
     func everythingIsKeptWhenNoLabelIsRejectedTwice(_ name: String, embeddings: [Int: SpeakerEmbedding]) {
         let labels = VoiceFilter.labels(in: [phrase(0, "a", seconds: 4), phrase(1, "b", seconds: 4, at: 5_000)])
-        #expect(VoiceFilter.keptSpeakers(of: labels, embeddings: embeddings, profile: axis(0), dropsUnjudged: true) == nil, "\(name)")
+        #expect(VoiceFilter.keptSpeakers(of: labels, embeddings: embeddings, ownVoice: axis(0), dropsUnjudged: true) == nil, "\(name)")
     }
 }
 
@@ -338,22 +318,21 @@ struct VoiceProfileTests {
         #expect(!profile.isTrusted)
     }
 
-    @Test func legacySamplesSurviveAnOldMissAndARoundTrip() throws {
-        var saved: [String: Any] = [
-            "modelVersion": SpeakerEmbedder.modelVersion, "createdAt": 1, "historySince": 0, "candidates": [],
-            "exemplars": Array(repeating: ["values": [1, 0]], count: 24),
-            "recentMatches": [true, true, true, true, true, false, true, true, true, true]
-        ]
-        var profile = try JSONDecoder().decode(VoiceProfile.self, from: JSONSerialization.data(withJSONObject: saved))
-        #expect(profile.isTrusted)
-        #expect(profile.learnedSince == Date(timeIntervalSinceReferenceDate: 0))
-        profile.learn(SpeakerEmbedding(normalizing: [0, 1]))
-        let restored = try JSONDecoder().decode(VoiceProfile.self, from: JSONEncoder().encode(profile))
-        #expect(restored == profile && restored.samples.count == 24 && restored.isTrusted)
-
-        saved["recentMatches"] = Array(repeating: false, count: 6) + Array(repeating: true, count: 4)
-        let disputed = try JSONDecoder().decode(VoiceProfile.self, from: JSONSerialization.data(withJSONObject: saved))
-        #expect(!disputed.isTrusted && disputed.historySince == disputed.createdAt)
+    @Test func theReleasedDecoderReadsTheStoredProfile() async throws {
+        struct Released: Decodable {
+            struct Sample: Decodable { let values: [Float] }
+            let modelVersion: String
+            let createdAt: Date
+            let historySince: Date?
+            let samples: [Sample]
+        }
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = VoiceProfileStore(accountDirectory: directory)
+        _ = try await store.learn(from: Array(repeating: .quiet(startedAt: .now), count: 5))
+        try await store.learn(near(0, 0), startedAt: .now)
+        let saved = try JSONDecoder().decode(Released.self, from: Data(contentsOf: directory.appending(path: "VoiceProfile.json")))
+        #expect(saved.modelVersion == SpeakerEmbedder.modelVersion && saved.samples.count == 1 && saved.historySince == nil)
     }
 
     @Test func theStoreKeepsTheProfileOutOfBackupsAndForgetsItWhenTheModelChanges() async throws {
@@ -370,7 +349,7 @@ struct VoiceProfileTests {
         #expect(!FileManager.default.fileExists(atPath: file.path))
         #expect(try await store.profile().trustedMean == nil)
 
-        try JSONEncoder().encode(VoiceProfile(modelVersion: "an-older-model", createdAt: .now)).write(to: file)
+        try Data(#"{"modelVersion":"an-older-model","createdAt":0,"exemplars":[]}"#.utf8).write(to: file)
         #expect(try await VoiceProfileStore(accountDirectory: directory).profile().modelVersion == SpeakerEmbedder.modelVersion)
         #expect(!FileManager.default.fileExists(atPath: file.path))
     }
@@ -386,74 +365,6 @@ struct VoiceProfileTests {
         #expect(try await store.profile().samples.isEmpty)
         try await store.learn(near(0, 0), startedAt: .now)
         #expect(try await VoiceProfileStore(accountDirectory: directory).profile().samples.count == 1)
-    }
-
-    @Test func aProfileSavedBeforeHistoryLearningStillLoads() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let saved = #"{"modelVersion":"\#(SpeakerEmbedder.modelVersion)","createdAt":0,"candidates":[],"exemplars":[],"recentMatches":[]}"#
-        try Data(saved.utf8).write(to: directory.appending(path: "VoiceProfile.json"))
-
-        let profile = try await VoiceProfileStore(accountDirectory: directory).profile()
-        #expect(profile.createdAt == Date(timeIntervalSinceReferenceDate: 0) && profile.historySince == nil)
-    }
-
-    @Test func historyTeachesOnceAndOnlyTheProfileItWasReadFor() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = VoiceProfileStore(accountDirectory: directory)
-        let window = try #require(try await store.beginHistory())
-        let history = (0..<15).map { VoiceHistoryCandidate(embedding: near(0, $0), startedAt: window.end.addingTimeInterval(Double($0 - 100))) }
-
-        let learned = try #require(try await store.learnHistory(history, in: window))
-        #expect(learned.isTrusted && learned.learnedSince == window.end.addingTimeInterval(-100))
-        #expect(try await VoiceProfileStore(accountDirectory: directory).profile() == learned)
-        #expect(try await store.beginHistory() == nil)
-        #expect(try await store.learnHistory(history, in: window) == nil)
-
-        try await store.forget(learnedBefore: .now.addingTimeInterval(1))
-        #expect(try await store.learnHistory(history, in: window) == nil)
-        #expect(try await store.profile().trustedMean == nil)
-    }
-
-    @Test func aForgetThatArrivesAfterHistoryLearningStillForgetsIt() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = VoiceProfileStore(accountDirectory: directory)
-        let window = try #require(try await store.beginHistory())
-        let history = (0..<5).map { VoiceHistoryCandidate(embedding: near(0, $0), startedAt: window.end.addingTimeInterval(Double($0 - 100))) }
-        _ = try #require(try await store.learnHistory(history, in: window))
-
-        try await store.forget(learnedBefore: window.end.addingTimeInterval(-50))
-        #expect(try await store.profile().trustedMean == nil)
-    }
-
-    @Test func aTrustedProfileSkipsHistory() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = VoiceProfileStore(accountDirectory: directory)
-        for seed in 0..<15 { try await store.learn(near(0, seed), startedAt: .now) }
-        #expect(try await store.profile().isTrusted)
-
-        #expect(try await store.beginHistory() == nil)
-        #expect(try await VoiceProfileStore(accountDirectory: directory).profile().historySince != nil)
-    }
-
-    @Test func historyFromBeforeAForgetTeachesNothing() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = VoiceProfileStore(accountDirectory: directory)
-        let createdAt = try await store.profile().createdAt
-        let forgottenAt = createdAt.addingTimeInterval(-60)
-        try await store.forget(learnedBefore: forgottenAt)
-        let window = try #require(try await store.beginHistory())
-        #expect(window == VoiceHistoryWindow(start: forgottenAt, end: createdAt))
-        let history = (0..<5).map { VoiceHistoryCandidate(embedding: near(0, $0), startedAt: forgottenAt.addingTimeInterval(-1)) }
-
-        let learned = try #require(try await store.learnHistory(history, in: window))
-        #expect(learned.samples.isEmpty && learned.trustedMean == nil && learned.learnedSince == createdAt)
-        #expect(try await store.beginHistory() == nil)
     }
 
     @Test func aForgetOnAnotherDeviceClearsTheProfileAndEarlierDictationsTeachNothing() async throws {
@@ -475,45 +386,88 @@ struct VoiceProfileTests {
     }
 }
 
-@Suite("Voice history")
-struct VoiceHistoryTests {
-    @Test func onlyOneVoiceRecordingsInTheWindowTeachOldestFirst() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let start = Date(timeIntervalSinceReferenceDate: 1_000)
-        func recording(_ names: [String], at offset: TimeInterval, seconds: TimeInterval = 30) throws -> VoiceHistoryRecording {
-            var samples: [Float] = []
-            for name in names { samples += try SpeakerFixtures.speech(name) + SpeakerFixtures.silence }
-            let url = directory.appending(path: "\(UUID().uuidString).wav")
-            try PCM16WAVFile.data(pcmData: SpeakerFixtures.pcm16(samples), sampleRate: 16_000).write(to: url)
-            return VoiceHistoryRecording(url: url, startedAt: start.addingTimeInterval(offset), finishedAt: start.addingTimeInterval(offset + seconds))
-        }
-        let oneVoice = ["en-developer-message", "en-short-long-rushed"]
-        let unreadable = directory.appending(path: "unreadable.caf")
-        try Data("not audio".utf8).write(to: unreadable)
-        let older = try recording(oneVoice, at: 100)
-        let newer = try recording(oneVoice, at: 300)
-        let recordings = [
-            newer,
-            try recording(["en-teen-note", "en-landlord-email"], at: 200),
-            VoiceHistoryRecording(url: unreadable, startedAt: start.addingTimeInterval(400), finishedAt: start.addingTimeInterval(410)),
-            older,
-            try recording(oneVoice, at: -100),
-            try recording(oneVoice, at: 790),
-            try recording(oneVoice, at: 500, seconds: 200),
-            try recording(oneVoice, at: 600, seconds: 4),
-        ]
+extension VoiceHistoryRecording {
+    fileprivate static func unavailable(startedAt: Date) -> Self {
+        Self(startedAt: startedAt, finishedAt: startedAt + 30) { throw CocoaError(.fileNoSuchFile) }
+    }
 
-        let history = try await VoiceHistory.learn(from: recordings, in: VoiceHistoryWindow(start: start, end: start.addingTimeInterval(800)),
-                                                   decode: { url in
-            let file = try AVAudioFile(forReading: url)
-            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)))
-            try file.read(into: buffer)
-            return SpeakerFixtures.pcm16(Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength))))
-        })
-        #expect(history.checked == 4 && history.unreadable == 1)
-        #expect(history.candidates.map(\.startedAt) == [older.startedAt, newer.startedAt])
+    fileprivate static func quiet(startedAt: Date) -> Self {
+        Self(startedAt: startedAt, finishedAt: startedAt + 30) { Data(count: 64_000) }
     }
 }
 
+@Suite("Voice history")
+struct VoiceHistoryTests {
+    private static let start = Date(timeIntervalSinceReferenceDate: 1_000)
+
+    private func recording(_ names: [String], at offset: TimeInterval, seconds: TimeInterval = 30) throws -> VoiceHistoryRecording {
+        var samples: [Float] = []
+        for name in names { samples += try SpeakerFixtures.speech(name) + SpeakerFixtures.silence }
+        let pcm = SpeakerFixtures.pcm16(samples)
+        return VoiceHistoryRecording(startedAt: Self.start + offset, finishedAt: Self.start + offset + seconds) { pcm }
+    }
+
+    private func store() -> (VoiceProfileStore, URL) {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        return (VoiceProfileStore(accountDirectory: directory), directory)
+    }
+
+    @Test func fiveRecordingsOfOneVoiceReplaceAnUntrustedProfile() async throws {
+        let (store, directory) = store()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try await store.learn(axis(1), startedAt: .now)
+        let mine = try (0..<5).map { try recording(["en-short-long-rushed"], at: Double($0) * 100) }
+        let others = [
+            try recording(["en-teen-note", "en-landlord-email"], at: 550),
+            .unavailable(startedAt: Self.start + 560),
+            try recording(["en-short-long-rushed"], at: 570, seconds: 200),
+            try recording(["en-short-long-rushed"], at: 580, seconds: 4),
+        ]
+
+        let history = try #require(try await store.learn(from: mine + others))
+        #expect(history.checked == 7 && history.unavailable == 1 && history.learned == 5)
+        let profile = try await store.profile()
+        #expect(profile.isTrusted && profile.samples.count == 5 && profile.learnedSince == Self.start)
+        #expect(try await store.learn(from: mine) == nil)
+
+        try await store.forget(learnedBefore: Self.start + 1)
+        #expect(try await !store.profile().isTrusted)
+        #expect(try await store.learn(from: mine) == nil)
+    }
+
+    @Test func aFruitlessSearchRepeatsOnlyWhenTheLibraryHasDoubled() async throws {
+        let (store, directory) = store()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try await store.learn(axis(1), startedAt: .now)
+        let quiet = (0..<12).map { VoiceHistoryRecording.quiet(startedAt: Self.start + Double($0) * 100) }
+        #expect(try await store.learn(from: Array(quiet.prefix(4))) == nil)
+        #expect(try await store.learn(from: Array(quiet.prefix(6)))?.checked == 6)
+        #expect(try await store.learn(from: Array(quiet.prefix(11))) == nil)
+        #expect(try await VoiceProfileStore(accountDirectory: directory).learn(from: quiet)?.checked == 12)
+        #expect(try await store.profile().samples == [axis(1)])
+    }
+
+    @Test func aLibraryThatCannotBeReadIsSearchedAgain() async throws {
+        let (store, directory) = store()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let offline = (0..<6).map { VoiceHistoryRecording.unavailable(startedAt: Self.start + Double($0) * 100) }
+        for _ in 0..<2 {
+            let history = try #require(try await store.learn(from: offline))
+            #expect(history.checked == 3 && history.unavailable == 3)
+        }
+    }
+
+    @Test func aForgetDuringTheSearchDiscardsWhatItHeard() async throws {
+        let (store, directory) = store()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let pcm = SpeakerFixtures.pcm16(try SpeakerFixtures.speech("en-short-long-rushed"))
+        let recordings = (0..<5).map { index in
+            VoiceHistoryRecording(startedAt: Self.start + Double(index) * 100, finishedAt: Self.start + Double(index) * 100 + 30) {
+                if index == 0 { try await store.forget(learnedBefore: Self.start + 250) }
+                return pcm
+            }
+        }
+        #expect(try await store.learn(from: recordings)?.learned == 5)
+        #expect(try await !store.profile().isTrusted)
+    }
+}

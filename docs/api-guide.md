@@ -886,12 +886,13 @@ Add the `SpeakerRecognition` product only to targets that recognize speakers.
 and `[Range<Duration>]` word spans measured from the start of the audio.
 Adapters translate their wire formats before passing phrases to recognition.
 
-The live path creates `VoiceCheck(profile:store:startedAt:onFailure:)`, appends
+The live path takes the user's voice from `VoiceProfileStore.voice(startedAt:)`,
+creates `VoiceCheck(voice:onFailure:)`, appends
 16 kHz mono PCM16 during capture, then calls `finish(fetch:)` after all audio is
-admitted. The closure has type `@Sendable (Data) async throws -> [SpeakerPhrase]`
-and receives exactly the admitted 16 kHz mono PCM16 when labels are requested.
-Upload that argument for a transport that needs audio; a transport that already
-holds the audio may ignore it. Callers need no second recognition buffer.
+admitted. The closure has type `@Sendable (PCM16Audio) async throws -> [SpeakerPhrase]`
+and runs when labels are requested. A transport that uploads audio calls
+`await audio.data()` for exactly the admitted PCM16; one that already
+holds the audio ignores the argument, and no copy is made.
 Incomplete, over-limit recordings never invoke the closure. The check holds the
 closure until `resolve`, `cancel()` or its own release, so the closure must not
 strongly capture the check's owner.
@@ -914,10 +915,24 @@ gate.
 isolated directory per account and call `retire()` before replacing its owner.
 `VoiceProfile.isTrusted` indicates a clear majority among up to 24 recent
 eligible samples. Read the profile again to observe subsequent learning.
-`forget(learnedBefore:)` fences earlier checks and learning. History replay uses
-`beginHistory()`, `VoiceHistory.learn(from:in:decode:)`, then
-`learnHistory(_:in:)`; the decoder returns 16 kHz mono PCM16 from a caller-owned
-recording. `VoiceCheck.filter(pcm16:phrases:everyone:linesAreSpeakerTurns:profile:store:startedAt:onFailure:)`
+`forget(learnedBefore:)` fences earlier checks and learning.
+
+`learn(from:)` teaches an untrusted profile from earlier recordings. Pass every
+finished recording that has words, wherever its audio is:
+`VoiceHistoryRecording(startedAt:finishedAt:pcm16:)` takes a closure that returns
+16 kHz mono PCM16 and may download. Call it whenever the library has caught up;
+it returns `nil` when there is nothing to do, including for a trusted profile,
+and otherwise a `VoiceHistory` with `checked`, `learned` and `unavailable` counts.
+A profile learned by an earlier model is discarded when it is read, so this call
+is also what restores the user's voice after an update.
+
+A process without the store, such as a keyboard extension, filters with
+`VoiceProfile.reference`: a `Codable` `OwnVoiceReference`, `nil` until the profile
+is trusted. `OwnVoice(_:)` returns `nil` for a reference from another model.
+Such a voice never learns. Publish the reference again after learning and
+forgetting.
+
+`VoiceCheck.filter(pcm16:phrases:everyone:linesAreSpeakerTurns:voice:onFailure:)`
 is the batch form and does not relearn replayed recordings. See the
 [speaker recognition design](speaker-recognition.md) for the rules and model
 notice.

@@ -1,8 +1,10 @@
 # Speaker recognition
 
 `SpeakerRecognition` is the optional SpeechKit product for device-local voice
-recognition. Its caller supplies 16 kHz mono PCM16, the profile store's isolated
-directory, a recording start date, a label-fetch closure and a failure reporter.
+recognition. Its caller supplies 16 kHz mono PCM16, the user's voice, a
+label-fetch closure and a failure reporter. An `OwnVoice` comes from the account's
+`VoiceProfileStore`, and then teaches it, or from an `OwnVoiceReference` that a
+second process received, and then only filters.
 Apps own account identity, settings, synchronization, diagnostics, service
 protocols and storage of everyone's text. The profile never leaves its device.
 Failure, timeout and doubt preserve everyone's words.
@@ -13,10 +15,11 @@ Failure, timeout and doubt preserve everyone's words.
 admitted, `finish(fetch:)` closes the watcher. With a trusted profile, it requests
 labels as soon as the finished watcher asks for them, independently of the plain
 transcript. Otherwise `resolve` requests them when the plain transcript marks
-another speaker. The closure runs at most once. It receives the admitted 16 kHz mono
-PCM16, the same samples the filter embeds. A transport that uploads audio uses
-this argument without keeping a second recognition buffer; a transport that
-already holds the audio ignores it. Incomplete, over-limit recordings never
+another speaker. The closure runs at most once. It receives the admitted audio as
+`PCM16Audio`, whose `data()` assembles the 16 kHz mono PCM16 the filter embeds. A
+transport that uploads audio asks for it; one that already holds the audio
+ignores it and no second copy exists, which at 600 seconds saves a keyboard
+extension 19 MB. Incomplete, over-limit recordings never
 invoke the closure. `resolve(everyone:linesAreSpeakerTurns:waitingUpTo:)` starts the
 caller's added wait budget when everyone's text arrives. That one deadline bounds
 everything `resolve` waits for: a watcher still checking, as it can be when saved
@@ -55,27 +58,28 @@ the initial rule.
 
 ### While capturing
 
-`VoiceWatch` is fed the same 16 kHz PCM the provider receives, on its own
-task. It
-cuts voiced audio into pieces at pauses, capped at 10 s, and embeds each piece
-of at least 1 s as it ends. The pieces and windows use CPU-only inference. The device calibration below
-measures the added cost at 2.19% of one core during continuous capture, keeping
-the work background-safe and ahead of incoming audio.
+`VoiceWatch` is fed the same 16 kHz PCM the provider receives, on its own task.
+It cuts voiced audio into pieces at pauses, capped at 10 s so that a change of
+speaker without a pause still separates. While a piece is open, a 2 s window is
+embedded every second. When a piece of at least 1 s ends, one more window covers
+its end, and the piece's print is the mean of its windows. That closing window
+belongs only to the print: it overlaps its neighbour and would otherwise count
+the same speech twice as evidence.
 
-Pieces still detect a different voice against the duration-weighted mean of
-the other pieces at 0.35. In addition, overlapping 2 s windows of voiced audio
-are embedded every 1 s as audio arrives. A trusted profile requests labels only
-when a piece or window reaches 0.35 against the profile, and either the original
-piece detector fires or at least two windows score below 0.20. The contrast
-keeps a coherent mismatch from causing a request that cannot find an anchor. At stop, at most
-one piece is still open, so the answer normally arrives while Azure is still
+With a trusted voice the watcher requests labels only when a piece or window
+recognizes the user at 0.45, and either a piece scores below 0.35 against the
+duration-weighted mean of the other pieces, or at least two windows score below
+0.35 against the user. The first condition keeps a coherent mismatch from
+causing a request that cannot find an anchor. At stop, at most one piece is
+still open, so the answer normally arrives while the provider is still
 transcribing.
 
-`VoiceWatch` runs whenever Only Mine is selected in a verified account, because
-learning needs its answer too, but asks for voices only while the profile is
-trusted. Batch recovery and Transcribe Again ask for diarization in their one
-request while the profile is trusted and the recording is at most 10 minutes.
-
+An app runs the watcher whenever Only Mine is selected in a verified account,
+because learning needs its answer too, but it asks for voices only while the
+profile is trusted. A process with only a reference has nothing to learn, so
+without a trusted voice it never loads the model. Batch recovery and Transcribe
+Again ask for diarization in their one request while the profile is trusted and
+the recording is at most 10 minutes.
 
 ### Choosing the user's labels
 
@@ -86,20 +90,20 @@ labels to keep.
 1. A label's speech duration is the length of its merged word spans, including
    gaps of up to 150 ms between words; the 1 s and 2 s bars use that definition.
    Its evidence is its own speech: its word spans, padded and
-   concatenated, longest first, up to the model's 10 s window, and tiled when
-   shorter. The sequence retains the provider PCM for this recording.
+   concatenated, longest first, up to 6 s, embedded as three 2 s windows whose
+   last one ends where the evidence does. A single label is never embedded,
+   because nothing could be dropped.
 2. A label with under 1 s of speech is never embedded or judged; rule 5
-   decides whether it is kept. A label with 1–2 s
-   can anchor only at 0.50 against the profile, and can be rejected only below
-   0.25 against both references. The uncertain interval stays kept. Labels of
-   at least 2 s retain the existing 0.35 anchor and rejection bars.
+   decides whether it is kept. A longer one anchors at 0.45 against the
+   profile. It can be rejected only below 0.35 against both references, or
+   below 0.30 with 1–2 s of speech. The interval between stays kept.
 3. The **anchor** is the judged label that best matches the profile. If no
-   judged label reaches the same-voice threshold against the profile,
+   judged label reaches 0.45 against the profile,
    everything is kept: the user is not recognizably there, or diarization split
    them into fragments.
 4. Any other judged label is dropped only when two references reject it: the
    anchor's speech from the same recording, and the profile. A label matching
-   either one at the same-voice threshold is kept. The same-recording check
+   either one at its rejection bar is kept. The same-recording check
    rescues the user's own voice when a change in microphone or room confuses
    the profile; the profile rescues it when diarization splits the user
    unevenly.
@@ -119,116 +123,64 @@ labels to keep.
    interruption can leave the turn before it without closing punctuation; that
    is accepted.
 
-The original 0.35 same-voice threshold on mean-normalized ResNet34-LM
-embeddings remains the long-label and piece-coherence rule. Original
-calibration on 300 random dictations of up to 10 minutes, a
-third each under 15 s, 15–60 s and over 60 s, set it:
+### Calibration on 2026-12-30
 
-- **The user's words:** no label of the user scored below 0.519 against the
-  profile, so none failed both checks (rule of three: at most 1.5% for labels
-  over 10 s, 9.1% for 2–4 s). Short labels start failing only at 0.55.
-- **Other voices:** they scored at most 0.20 against the profile and the
-  anchor. All three other-voice labels in an earlier screened set were
-  dropped; the random sample held none.
-- **Detector false alarms:** 6.4% of single-voice dictations, rising with
-  length because longer dictations have more pieces; nearly all came from
-  pieces with almost no words. A lower detection threshold of 0.30 cut them to
-  4.7% but missed a synthetic second voice at 0.346 that the filter drops.
-- **Azure splits:** 6 of 300 dictations had two labels, all the user, and every
-  one was kept.
+A private harness fed real recordings through this package's own listener. No
+recording, transcript, print or identifier is part of the repository. The set
+holds 619 dictations by one user (255 minutes, several microphones) and
+78 minutes of other people: 906 voiced pieces from voice messages, table
+conversations and a room webcam, named by the maintainer after listening. The
+profile was the mean of 24 random dictations. Some of the lowest scores in the
+user's recordings are noise or somebody else, so the user's rates are upper
+bounds.
 
-That original calibration did not collect a later held-out set: the margin above (0.519
-against 0.35), every miss keeping everyone's words, and Show Everyone
-warnings in Sentry stand in for it.
+| Score against the profile | 1% | 5% | Median | 95% | 99% | Highest |
+| --- | --- | --- | --- | --- | --- | --- |
+| The user's 2 s windows (5,582) | 0.09 | 0.49 | 0.69 | | | |
+| Other people's 2 s windows (612) | | | 0.14 | 0.26 | 0.30 | 0.35 |
+| The user's dictations as learning samples (577) | 0.61 | 0.69 | 0.84 | | | |
 
+**Watcher and learning.** To test detection, one real piece by another person was
+spliced into each dictation.
 
-### Recalibration on 2026-11-11
+| | Ordinary dictations | Spliced 1–2 s | Spliced 2–4 s | Spliced 4–10 s |
+| --- | --- | --- | --- | --- |
+| Labels requested | 8.8% | 98% | 98% | 98% |
+| Admitted as a learning sample | 91.5% | 2% | 2% | 2% |
 
-The private command-line harness compiled the original engine, then linked the
-local package and replayed its real listener, learning rules and public batch
-filter. No recording, transcript, profile, recording identifier or private
-location is part of the repository. The sample comprises 67 previously screened
-recordings with cached labels, the two reported leaks, and 340 newly exported
-ordinary dictations chosen randomly from the earlier text-screened pool.
-Thirty-seven coherent ordinary recordings taught a trusted, frozen stand-in
-profile through the real learning code; the other 303 form the ordinary
-hold-out sample. These recordings predate this calibration, so this is a held-out
-recording set, not a prospective user study.
+Lowering the piece and window bars to 0.20 cuts requests only to 7.3% and misses
+17–23% of the short intrusions, so 0.35 stands. The learning gate compares the
+recording only with itself: two windows that each have a match at 0.50 and score
+below 0.20 against each other establish a second voice. Of four dictations that
+the maintainer marked as holding several people, three request labels and the
+same three teach nothing.
 
-Speaker assignments use the earlier corpus's enrolled reference and word-time
-overlap with its own-voice spans. Any label overlapping an own-voice span is
-conservatively counted as the user; the known placement-change recording counts
-both labels as the user. The two leak assignments come from the earlier replay.
-This preserves split and changed-microphone cases instead of defining the user's
-labels by the rejection threshold being calibrated.
+**Labels.** Each voiced piece served as a label, scored against the profile and
+against the rest of its recording or another dictation.
 
-| Watcher rule | Ordinary hold-out flags | All ordinary flags | Verified multiple speakers among flags | Screened multi-label flags | Leaks flagged |
-| --- | --- | --- | --- | --- | --- |
-| Original piece rule | 16/303 (5.3%) | 16/340 (4.7%) | 0 | 9/20 | 1/2 |
-| Contrast, two windows below 0.05 | 24/303 (7.9%) | 26/340 (7.6%) | 0 | 9/20 | 1/2 |
-| Contrast, two windows below 0.10 | 26/303 (8.6%) | 28/340 (8.2%) | 0 | 10/20 | 2/2 |
-| **Contrast, two windows below 0.20** | **30/303 (9.9%)** | **32/340 (9.4%)** | **0/32** | **11/20** | **2/2** |
-| Contrast, two windows below 0.25 | 30/303 (9.9%) | 32/340 (9.4%) | 0/32 | 11/20 | 2/2 |
+| Speech | Bar | The user below both | Others below both |
+| --- | --- | --- | --- |
+| 1–2 s | 0.30 | 1.6% of 1,222 | 96.6% of 321 |
+| 2–4 s | 0.35 | 0.8% of 1,444 | 97.3% of 339 |
+| 4–10 s | 0.35 | 0.4% of 748 | 97.2% of 246 |
 
-Contrast requires a piece or window at least 0.35 against the profile. The
-original piece detector still suffices once that match exists; the new route
-requires two low windows. The chosen 0.20 point also catches a continuous
-other-voice turn under 3 s that the 0.10 point missed. Every ordinary flag has a
-fresh labelled spot check, all with one label; the other ordinary recordings
-are text-screened rather than independently diarized. The extra requests are
-false alarms in this sample and deliver the original text. The flag rate rises
-from the earlier roughly 6% target to about 10%; that latency trade-off is
-explicit.
+Being below both bars costs words only when the provider also gave those words
+their own label. At 0.45, 95–99% of the user's labels anchor and about 1% of
+the others do. Evidence helps up to 6 s: over 154 long dictations the user's
+lowest score rises from 0.05 with one window to 0.34 with two and 0.52 with
+three, while others peak at 0.32. Ten seconds adds inference and no
+separation.
 
-Nine of twenty screened multi-label recordings remain unflagged. Two have no
-profile-disparate label after the word-timed replay. The other seven hold between 0.5 and 4.7 s of other-voice speech in total,
-with no continuous run longer than 1.6 s. They remain fail-open interjection
-misses. Across the screened set the watcher and filter together keep twelve of
-twenty other labels; if cached labels are supplied for every recording, the
-filter alone keeps eight. Both leaks request labels and keep only their user's
-label, dropping all four other labels between them.
+**Device.** On an iPhone 14 Plus, CPU only, a window takes 42 ms at the median and
+43 ms at p95, so continuous capture costs about 4% of one core, and a label at
+most 0.13 s. The first prediction takes 48 ms and loading 276 ms, both hidden
+behind the first seconds of speech. The model adds 26 MB to a keyboard extension
+and 39 MB to an app at peak.
 
-The public filter replay covers 121 labelled recordings, including 52 ordinary
-spot checks. It drops none of 119 assigned own-voice labels, including eighteen
-with 1–2 s of speech. It rejects sixteen of twenty-four assigned other labels;
-eight remain kept. Labels under 1 s are always kept. The 0.50 short-anchor bar
-requires clear recognition of the owner; the 0.25 short-rejection bar leaves an
-uncertain interval, and requires both the profile and same-recording anchor to
-reject a label. The changed short-turn leak has a valid short anchor and all
-three other labels below both rejection bars. These results support this
-corpus's operating point, not a guarantee for every person or microphone.
+### Labelled reply times, 2026-11-11
 
-Profile mismatch does not veto learning. Without labels, only profile-independent piece or
-window evidence does. A window is supported when another window reaches 0.50
-against it. Two supported windows below 0.05 against each other establish a
-second voice; the original 0.35 piece rule remains in force. The original regression tested the former eight-miss reset. Learning and label
-requests deliberately use different signals. On 340 ordinary recordings, the
-original gate admits 206 learning candidates (60.6%). Applying the 0.35 piece
-bar to a single 2 s window admitted only 186 (54.7%): twenty extra recordings
-were withheld. All twenty have a word-timed single-speaker reply. Their 43 low
-windows contain nineteen with no provider-word overlap and twenty-four with
-some word overlap; five recordings have no word overlap in any low window.
-Thus the loss includes both non-speech and actual speech, not just a second
-voice. Requiring three windows below 0.43 admits 198 candidates (58.2%) and treats
-both real leaks as mixed, but misses balanced synthetic mixes. The chosen
-supported-pair rule admits 192 (56.5%), fourteen fewer than the original gate
-(4.1 percentage points), and marks the short and balanced continuous synthetic
-mixes as mixed. The corresponding uncorroborated pair rule admits only 188.
-Thirty of the 32 ordinary request flags are also withheld by the standalone
-gate and do not teach, even after their single-speaker replies. A successful
-labelled pass can only withhold learning: at most one speaker and no dropped
-labels are required, and the standalone coherence gate always applies. Multiple
-speakers prevent learning. Eight of 34 cached-labelled
-recordings that pass the standalone gate have multiple labels and are therefore
-also vetoed by the reply.
-
-Sixty-seven new paid labelled requests were made through the existing personal
-route: two leak replays, ten missing word-timed replies from the screened set,
-fifty-two ordinary spot checks (nine also resolve learning eligibility) and
-three serial latency checks. All other
-labelled replies were reused. Each new request records audio length, latency
-and status privately; all 67 succeeded. The latency figures include upload and
-provider time, with concurrent batches as well as three serial requests.
+Sixty-seven labelled requests through the maintainer's own route, including
+upload and provider time:
 
 | Audio length | Requests | Median reply | p95 reply | Maximum |
 | --- | --- | --- | --- | --- |
@@ -237,36 +189,19 @@ provider time, with concurrent batches as well as three serial requests.
 | 60–120 s | 9 | 2.412 s | 6.442 s | 6.442 s |
 | 120–600 s | 3 | 2.329 s | 2.905 s | 2.905 s |
 
-Overall median is 1.589 s, p95 3.538 s and maximum 6.442 s. The three serial
-checks ranged from 1.254 to 6.442 s, so a typical half-second response is not
-established by this run. The prior three client replies at 0.49–0.56 s and the
-2.165 s missed-deadline incident remain additional evidence. Service-journal
-and device-network tail measurements were unavailable.
-
-For the access transport that already holds the audio, the recommended caller
+For a transport that already holds the audio, the recommended caller
 budget is `min(6 s, 4 s + 5 ms per second of audio)`: 4.15 s at 30 s, 4.6 s at
-2 minutes, capped at 6 s. It covers 65/67 fresh replies and the earlier missed
-incident. Two observed tail replies still time out and deliver everyone; extending
-ordinary waits to chase that spike is deliberately rejected. A 2.2 s reply
-inside a caller-supplied 3 s budget is tested with an injected clock, and the
-existing timeout test verifies fail-open delivery and elapsed reporting.
-
-The signed device probe loaded and predicted from the package resource bundle
-on the test iPhone. A 121-window CPU-only run measured 24.21 ms median,
-24.93 ms p95 and 26.02 ms maximum per 2 s window. A complete 600 s continuous
-voiced-input replay produced 60 pieces and 480 windows: original processing
-used 1.511 CPU seconds, windowed processing 14.662, an added 13.151 CPU seconds
-or 2.19% of one core across the dictation. It remained inside the existing
-600 s admission bound. Windows are computed during append; finish did no
-accumulated window work. Delivery also retains its readiness check and can
-fail open without waiting for a lagging watcher.
+2 minutes, capped at 6 s. It covers 65 of 67 replies. Two tail replies time out
+and deliver everyone; extending ordinary waits to chase that spike is
+deliberately rejected.
 
 ### Speaker turns in the transcript, 2026-11-13
 
-A reported leak was a 0.6 s remark by another person inside the user's
+This replay used the previous speaker model; what it shows about the provider's
+line breaks does not depend on the model. A reported leak was a 0.6 s remark by another person inside the user's
 dictation: below the 1 s bar, unflagged by the watcher, with a profile that had
 lost trust because a recording without words had been learned as a miss. The
-same private harness replayed the 2026-11-11 sample through this engine. A new
+sample was 67 screened recordings, 340 ordinary ones and two reported leaks. A new
 plain MAI-Transcribe-2 request per recording supplied the transcript the apps
 receive; all 409 succeeded.
 
@@ -308,76 +243,89 @@ those words back with no break in six of six requests.
 
 ### Embeddings
 
-`SpeakerEmbedder` owns one Core ML model: WeSpeaker ResNet34-LM, 256
-dimensions, CC-BY-4.0 weights, a fixed 10 s input, mean normalization inside
-the model, 8-bit palettized to 6.7 MB. A checked-in uv script converts the
-upstream checkpoint and verifies the result against PyTorch (cosine ≥ 0.999).
+`SpeakerEmbedder` owns one Core ML model: [ReDimNet2+](https://huggingface.co/lab260/redimnet2-plus)
+B6, 12.7 million parameters, 192 dimensions, Apache-2.0 weights. Its input is
+exactly 2 s of 16 kHz audio; the spectrogram front end is part of the graph.
+The front end stays at 32-bit precision and the rest is stored and computed at
+16 bits, 25 MB in all, with a cosine of at least 0.999 against PyTorch. Audio
+shorter than a window is tiled and longer audio is the mean of its windows.
+
+- **Why this model:** on the maintainer's recordings it separated voices best of
+  the nine models compared, WeSpeaker's among them, and it keeps doing so when the
+  microphone changes. It was trained for channel and codec changes.
+- **Why 2 s:** a mean of 2 s windows scores like the same model on the whole
+  clip, 3 s windows add nothing, and one window arrives every second. A fixed
+  input lets Core ML allocate once. A flexible one was several times slower and
+  larger.
+- **Why the CPU:** both apps and the keyboard recognize in the background, where
+  the GPU is refused and the Neural Engine needs an iOS 27 entitlement.
+- **Why the mean of samples:** matching against the best of the 24 stored samples
+  instead gave no gain, also across microphones.
+
 Only the compiled `SpeakerModel.mlmodelc` is committed. `just speaker-model`
-regenerates it from pinned, SHA-256-verified upstream inputs, converts and
-palettizes it, checks cosine against PyTorch, recompiles it with Core ML and
-updates the synthetic reference and checksum. `scripts/check-speaker-model`
-verifies the binary, converter and reference together. SwiftPM copies the
-compiled model unchanged and loads it through `Bundle.module`. The model's
+regenerates it from pinned, SHA-256-verified upstream inputs, checks cosine
+against PyTorch, compiles it and updates the synthetic reference and checksum.
+`scripts/check-speaker-model` verifies the binary, converter and reference
+together. SwiftPM copies the compiled model unchanged and loads it through
+`Bundle.module`, so an app and its keyboard each carry a copy. The model's
 [notice](../SpeakerRecognition/Sources/Resources/NOTICE.md) and
-[CC-BY-4.0 license](../SpeakerRecognition/Sources/Resources/CC-BY-4.0.txt)
-travel in its resource bundle. Its model version stays
-`wespeaker-voxceleb-resnet34-LM-f0c48c2-pal8`.
-Pieces shorter than the window are tiled; tiling moved the measured margins by
-at most 0.01.
+[license](../SpeakerRecognition/Sources/Resources/Apache-2.0.txt) travel with it.
 
-- The Kaldi filterbank (80 bins, 25 ms window, 10 ms hop) is computed in Swift
-  with Accelerate in fp32, checked against fixtures from the reference.
-- Inference runs on the CPU everywhere: about 20 ms per window, background-safe
-  on both platforms, with no new entitlement. The Neural Engine is about three
-  times faster. If device measurements show the CPU misses the budget, the iOS
-  app adds the background inference entitlement, which reissues its profiles.
-- The model loads when a capture starts with Only Mine selected, which hides its
-  load time behind the first second of speech. It unloads after delivery and
-  learning.
-- It is bundled in both containing apps and not in the keyboard. Background
-  Assets would not reach the Developer ID Mac and is not needed at this size.
-- Core AI is skipped: it is iOS 27 and later only, and Core ML reaches the same
-  Neural Engine on both floors.
-
+The model loads when a capture starts and unloads after delivery and learning.
+Background Assets would not reach the Developer ID Mac. Core AI is iOS 27 and
+later only and reaches no processor that Core ML does not.
 
 ### Voice profile
 
 A personal dictation device usually has one frequent speaker. Each eligible
-recording contributes one embedding, regardless of duration. The newest 24
-form a rolling sample in the app's local account directory, excluded from
+recording contributes one sample: the duration-weighted mean of its pieces, all
+its speech up to the recognition limit, with no further inference. The newest 24
+form a rolling window in the app's local account directory, excluded from
 backup and sync. Other speakers can contribute samples. Sharing a device
 can change the dominant voice.
 
 A sample needs at least five matches, counting itself, and a strict majority
 of the window at 0.50 cosine similarity. Within that group, two samples
-below the 0.35 same-voice threshold conflict. Exclude the less supported one,
+below 0.35 conflict. Exclude the less supported one,
 or both on equal support. At least five samples and a strict majority of
 the original window must remain. Their normalized mean represents the owner.
 This prevents ambiguous samples from joining two evenly split voices while
-tolerating an isolated weak pair in an otherwise coherent voice.
+tolerating an isolated weak pair in an otherwise coherent voice. Among the 577
+real samples, 95% of pairs agree and 0.1% conflict.
 Without a clear majority, filtering keeps everyone. A clear majority still
 needs a recognized speaker in the recording before any words can be removed.
-
-This replaces the frozen template, perfect streak and miss counter. Relaxing
-the streak would still allow unrelated misses to disable a well-supported
-profile. The previous format stored selected exemplars or initial candidates.
-Those embeddings seed the window in their stored order. They are biased toward
-the previously learned voice and roll out as fresh samples arrive. If a full legacy
-window lacks a majority of matches, its selected exemplars would misrepresent
-that evidence. Learn from new dictations in that case, since replaying the
-older history could restore the same disputed voice. Forget My Voice and model changes
-still clear the profile. The forget date fences late work and applies to the
-oldest history used.
 
 Live learning requires words, no marked speaker change, at least five seconds
 of detected speech and no mixed-voice evidence. Multiple attributed speakers
 or dropped labels also veto learning. A coherent mismatch remains eligible.
-One embedding uses up to ten seconds of speech. Once per profile, the store
-can seed from up to 100 locally available originals of 5–120 seconds from
-before profile creation and after any forget date. Replay sees audio only,
-so noise may still qualify. It takes the newest 24 candidates and places
-them before live samples. A profile that became trusted during replay skips
-the older samples. The store records completion and rejects stale windows.
+
+A profile belongs to one model. A file from another model is discarded without
+decoding its samples, because prints of different models cannot be compared and
+keeping both models to translate would double the download. The voice returns
+from history instead.
+
+**Learning from history.** While a profile is untrusted, `learn(from:)` can
+search the user's recordings of 5–120 seconds since any forget date, newest
+first, until it has 24 samples or has heard 100 recordings. If those samples are
+trusted on their own, they replace the window; otherwise it stays as it was.
+Replacing instead of merging means a dictation cannot vote twice, once live and
+once from history, and it needs no record of what live learning already used.
+
+A search costs up to a minute or two of one core on a phone, so a fruitless one
+is remembered with the number of recordings it could choose from, and repeats
+only when that number has doubled. That also covers a library still arriving
+from iCloud. Three unavailable recordings in a row end the search without that
+mark, because the device is probably offline. Cancellation, a retired store and a
+forget date that arrives meanwhile discard what was heard.
+
+Alternatives rejected: running once per profile, which leaves the user
+unrecognized for good when the library had not arrived yet; and spreading the
+samples across devices, since every device reports the same source.
+
+**Reference for another process.** `VoiceProfile.reference` is the trusted mean
+and its model's version, 192 numbers. A keyboard extension receives it inside its
+snapshot and reads no profile file. `OwnVoice` refuses a reference from another
+model, so an update filters nothing until the app has relearned and published.
 
 ## Transport budget
 
@@ -393,8 +341,8 @@ is dropped, including empty or unjudged labelled replies.
 
 ## Verification
 
-Offline Swift Testing retains the original synthetic model, filterbank,
-segmentation, filtering, trust and history assertions. Package-level sequence
+Offline Swift Testing covers the synthetic model reference, segmentation,
+filtering, trust and history. Package-level sequence
 regressions verify bounded delivery with an uncooperative fetch, stable delivery
 after late replies, cancellation, post-delivery learning, the transcript's
 speaker-turn trigger and the transcripts that may teach. A reference
@@ -404,10 +352,6 @@ and session integration remain consumer tests.
 
 ## Release compatibility
 
-SpeechKit 0.14 reads the old voice profile. After the first new write, older
-versions sharing that app directory will discard the unrecognized local
-profile and have to relearn. The recording library format is unchanged.
-
-The integration release removes Azure's unused `diarization` configuration flag
-in favor of explicit speaker-attributed transcription. This is a source-breaking
-change and must appear in the release notes.
+A profile file keeps its format. An older version that shares the directory
+sees another model's version, discards the file and learns again. The recording
+library format is unchanged.

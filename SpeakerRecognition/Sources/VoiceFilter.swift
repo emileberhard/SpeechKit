@@ -25,14 +25,14 @@ nonisolated struct TranscriptVoices: Equatable, Sendable {
 }
 
 nonisolated enum VoiceFilter {
-    static let sameVoiceThreshold: Float = 0.35
+    static let ownVoiceThreshold: Float = 0.45
     static let minimumJudgedMilliseconds = 1_000
     private static let longLabelMilliseconds = 2_000
-    private static let shortAnchorThreshold: Float = 0.5
-    private static let shortRejectionThreshold: Float = 0.25
+    private static let evidenceMilliseconds = 6_000
+    private static let longRejectionThreshold: Float = 0.35
+    private static let shortRejectionThreshold: Float = 0.3
     private static let mergeGapMilliseconds = 150
     private static let paddingMilliseconds = 50
-    private static let windowMilliseconds = SpeakerEmbedder.windowSamples * 1_000 / KaldiFilterbank.sampleRate
 
     static func labels(in phrases: [SpeakerPhrase]) -> [SpeakerLabel] {
         let words = Dictionary(grouping: phrases, by: \.speaker).mapValues { phrases in
@@ -43,7 +43,7 @@ nonisolated enum VoiceFilter {
         }
         return words.keys.sorted().map { speaker in
             let spans = merged(words[speaker] ?? [])
-            var remaining = windowMilliseconds
+            var remaining = evidenceMilliseconds
             let evidence = spans
                 .map { max(0, $0.lowerBound - paddingMilliseconds)..<$0.upperBound + paddingMilliseconds }
                 .sorted { $0.count > $1.count }
@@ -56,20 +56,18 @@ nonisolated enum VoiceFilter {
         }
     }
 
-    static func keptSpeakers(of labels: [SpeakerLabel], embeddings: [Int: SpeakerEmbedding], profile: SpeakerEmbedding,
+    static func keptSpeakers(of labels: [SpeakerLabel], embeddings: [Int: SpeakerEmbedding], ownVoice: SpeakerEmbedding,
                              dropsUnjudged: Bool) -> Set<Int>? {
         let judged = labels.filter(\.isJudged).compactMap { label in
             embeddings[label.speaker].map { (label: label, embedding: $0) }
         }
-        let anchors = judged.filter {
-            $0.embedding.similarity(to: profile) >= ($0.label.speechMilliseconds < longLabelMilliseconds ? shortAnchorThreshold : sameVoiceThreshold)
-        }
-        guard let anchor = anchors.max(by: { $0.embedding.similarity(to: profile) < $1.embedding.similarity(to: profile) }) else { return nil }
+        let anchors = judged.filter { $0.embedding.similarity(to: ownVoice) >= ownVoiceThreshold }
+        guard let anchor = anchors.max(by: { $0.embedding.similarity(to: ownVoice) < $1.embedding.similarity(to: ownVoice) }) else { return nil }
         let rejected = judged.filter { label, embedding in
-            let threshold = label.speechMilliseconds < longLabelMilliseconds ? shortRejectionThreshold : sameVoiceThreshold
+            let threshold = label.speechMilliseconds < longLabelMilliseconds ? shortRejectionThreshold : longRejectionThreshold
             return label.speaker != anchor.label.speaker
                 && embedding.similarity(to: anchor.embedding) < threshold
-                && embedding.similarity(to: profile) < threshold
+                && embedding.similarity(to: ownVoice) < threshold
         }.map { $0.label.speaker }
         let unjudged = dropsUnjudged ? labels.filter { !$0.isJudged }.map(\.speaker) : []
         let dropped = Set(rejected + unjudged)
@@ -91,7 +89,7 @@ nonisolated enum VoiceFilter {
         guard !seconds.overflow else { return nil }
         let total = seconds.partialValue.addingReportingOverflow(components.attoseconds / 1_000_000_000_000_000)
         guard !total.overflow, let value = Int(exactly: total.partialValue),
-              value <= Int.max / KaldiFilterbank.sampleRate - paddingMilliseconds else { return nil }
+              value <= Int.max / SpeakerEmbedder.sampleRate - paddingMilliseconds else { return nil }
         return value
     }
 
