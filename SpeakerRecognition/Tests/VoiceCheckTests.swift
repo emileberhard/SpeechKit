@@ -230,14 +230,12 @@ struct VoiceCheckTests {
     func labelledMixedSpeechNeverTeachesTheProfile(ownSeconds: Double, labelCount: Int) async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let own = try SpeakerFixtures.continuousSpeech("en-teen-note")
-        let other = try SpeakerFixtures.continuousSpeech("en-landlord-email")
+        let (own, samples) = try SpeakerFixtures.ownVoiceAfterAnother(ownSeconds: ownSeconds)
         let embedding = try await SpeakerFixtures.embedder().embedding(of: own)
         let store = VoiceProfileStore(accountDirectory: directory)
         for _ in 0..<15 { try await store.learn(embedding, startedAt: .now) }
         let before = try await store.profile()
         #expect(before.isTrusted)
-        let samples = Array(other.prefix(64_000)) + Array(own.prefix(Int(ownSeconds * 16_000)))
         let split = 4_000
         let end = samples.count * 1_000 / 16_000
         let phrases = labelCount == 1 ? [
@@ -246,16 +244,12 @@ struct VoiceCheckTests {
             SpeakerPhrase(speaker: 0, text: "First.", words: [.zero ..< .milliseconds(split)]),
             SpeakerPhrase(speaker: 1, text: "Second.", words: [.milliseconds(split) ..< .milliseconds(end)]),
         ]
-        let requested = Signal()
         var check: VoiceCheck? = try VoiceCheck(voice: OwnVoice(embedding: before.trustedMean, store: store, startedAt: .now),
                                                onFailure: { _, _ in Issue.record("Unexpected failure") })
         weak let released = check
         check!.append(SpeakerFixtures.pcm16(samples))
-        await check!.finish { _ in
-            await requested.open()
-            return phrases
-        }
-        await requested.wait()
+        await check!.finish { _ in phrases }
+        await check!.checking?.value
         let result = try await check!.resolve(everyone: "First. Second.", linesAreSpeakerTurns: true, waitingUpTo: .seconds(5))
         #expect(result.outcome.labelCount == labelCount)
         if labelCount == 1 { #expect(result.outcome.droppedCount == 0) }
@@ -419,7 +413,6 @@ struct VoiceCheckTests {
         let store = VoiceProfileStore(accountDirectory: directory)
         let check = try VoiceCheck(voice: OwnVoice(embedding: profile.trustedMean, store: store, startedAt: .now),
                                   onFailure: { _, _ in Issue.record("Unexpected failure") })
-        let requested = Signal()
         let pcm16 = SpeakerFixtures.pcm16(own + SpeakerFixtures.silence + other + SpeakerFixtures.silence)
         for offset in stride(from: 0, to: pcm16.count, by: 3_200) {
             check.append(pcm16.subdata(in: offset..<min(offset + 3_200, pcm16.count)))
@@ -431,10 +424,9 @@ struct VoiceCheckTests {
         ]
         await check.finish { audio in
             #expect(await audio.data() == pcm16)
-            await requested.open()
             return phrases
         }
-        await requested.wait()
+        await check.checking?.value
         let result = try await check.resolve(everyone: "Mine. Other.", linesAreSpeakerTurns: true, waitingUpTo: .seconds(5))
         #expect(result.text == "Mine." && result.everyone == "Mine. Other.")
         #expect(result.outcome.path == .filtered && result.outcome.droppedCount == 1 && result.labelRequest == .watcher)

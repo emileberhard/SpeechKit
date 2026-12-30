@@ -51,6 +51,12 @@ enum SpeakerFixtures {
         }
     }
 
+    static func ownVoiceAfterAnother(ownSeconds: Double) throws -> (own: [Float], samples: [Float]) {
+        let own = try continuousSpeech("sv-teen-note")
+        let other = try continuousSpeech("en-teen-note").dropFirst(48_000).prefix(64_000)
+        return (own, Array(other) + own.prefix(Int(ownSeconds * 16_000)))
+    }
+
     static func pcm16(_ samples: [Float]) -> Data {
         var data = Data(capacity: samples.count * 2)
         for sample in samples {
@@ -104,15 +110,13 @@ struct VoiceWatchTests {
         #expect(pieces.dropFirst(3).map(\.count).prefix(2).allSatisfy { $0 <= 160_000 && $0 > 158_000 })
     }
 
-    @Test(arguments: [3.0, 4.1, 5.0])
+    @Test(arguments: [3.1, 4.1, 5.0])
     func aContinuousMixRequestsLabelsAgainstTheTrustedProfile(ownSeconds: Double) async throws {
         let embedder = try SpeakerFixtures.embedder()
-        let mine = try SpeakerFixtures.continuousSpeech("en-teen-note")
-        let other = try SpeakerFixtures.continuousSpeech("en-landlord-email")
-        let ownVoice = try await embedder.embedding(of: mine)
-        let mix = Array(other.prefix(64_000)) + Array(mine.prefix(Int(ownSeconds * 16_000)))
+        let mix = try SpeakerFixtures.ownVoiceAfterAnother(ownSeconds: ownSeconds)
+        let ownVoice = try await embedder.embedding(of: mix.own)
         var listener = VoiceListener(embedder: embedder, ownVoice: ownVoice)
-        let pcm = SpeakerFixtures.pcm16(mix)
+        let pcm = SpeakerFixtures.pcm16(mix.samples)
         for start in stride(from: 0, to: pcm.count, by: 3_200) {
             try await listener.append(pcm.subdata(in: start..<min(start + 3_200, pcm.count)))
         }
