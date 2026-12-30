@@ -35,7 +35,7 @@ nonisolated public struct VoiceHistory: Sendable {
 
     @concurrent static func search(_ recordings: [VoiceHistoryRecording], isCurrent: @Sendable (Date) -> Bool) async throws -> VoiceHistory {
         var history = VoiceHistory()
-        let embedder = try SpeakerEmbedder(modelURL: try SpeakerEmbedder.requireModelURL())
+        let embedder = try SpeakerEmbedder()
         for recording in recordings.sorted(by: { $0.startedAt > $1.startedAt }).prefix(recordingLimit)
         where history.samples.count < VoiceProfile.capacity && isCurrent(recording.startedAt) {
             try Task.checkCancellation()

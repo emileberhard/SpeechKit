@@ -956,6 +956,11 @@ labelled reply can only withhold learning: it requires at most one speaker and
 no dropped labels, and the recording must still pass the standalone coherence
 gate.
 
+An app with its own policy, such as one that accepts only a known voice, uses the
+model directly: `SpeakerEmbedder().embedding(of:)` turns 16 kHz mono samples into
+a `VoicePrint<SpeakerModel>`. Pass speech only, because silence and noise count as
+much as words. The app owns its reference prints and limits.
+
 `VoiceProfileStore(accountDirectory:)` owns the local file. Apps supply an
 isolated directory per account and call `retire()` before replacing its owner.
 `VoiceProfile.isTrusted` indicates a clear majority among up to 24 recent
