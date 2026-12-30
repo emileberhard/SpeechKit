@@ -2,6 +2,7 @@ import CloudKit
 import DictationLibrary
 import Foundation
 import Testing
+import VoicePrints
 @testable import SpeakerRecognition
 @testable import VoiceLibrary
 
@@ -59,7 +60,7 @@ struct VoiceSyncTests {
 
         func hear(_ axis: Int, times: Int = 5) async throws {
             for _ in 0..<times {
-                let voice = SpeakerEmbedding(normalizing: (0..<4).map { $0 == axis ? 1 : 0 })
+                let voice = VoicePrint<SpeakerModel>(normalizing: (0..<SpeakerModel.dimension).map { $0 == axis ? 1 : 0 })!
                 try await profiles.learn(VoiceSample(recording: UUID(), startedAt: .now, embedding: voice))
             }
         }

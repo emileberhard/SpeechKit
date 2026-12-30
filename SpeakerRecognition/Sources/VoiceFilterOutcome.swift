@@ -1,5 +1,6 @@
 import Foundation
 import SpeechKit
+import VoicePrints
 
 nonisolated public enum VoiceFilterStage: String, Sendable {
     case filter
@@ -28,10 +29,10 @@ nonisolated public struct VoiceFilterOutcome: Sendable {
 
 extension VoiceFilter {
     @concurrent static func apply(_ phrases: [SpeakerPhrase], everyone: String, marksAnotherSpeaker: Bool, audio: SpeakerAudio,
-                                  ownVoice: SpeakerEmbedding) async throws -> (text: String, outcome: VoiceFilterOutcome)
+                                  ownVoice: VoicePrint<SpeakerModel>) async throws -> (text: String, outcome: VoiceFilterOutcome)
     {
         let labels = labels(in: phrases)
-        var embeddings: [Int: SpeakerEmbedding] = [:]
+        var embeddings: [Int: VoicePrint<SpeakerModel>] = [:]
         for label in labels where label.isJudged && labels.count > 1 {
             embeddings[label.speaker] = try await audio.embedding(of: label.evidenceSamples(sampleRate: SpeakerEmbedder.sampleRate))
         }

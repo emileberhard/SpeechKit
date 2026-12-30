@@ -1,4 +1,5 @@
 import Foundation
+import VoicePrints
 
 nonisolated public struct VoiceHistoryRecording: Sendable {
     private static let longest: TimeInterval = 120

@@ -1,10 +1,27 @@
 import Foundation
 import os
+import VoicePrints
 
 nonisolated struct VoiceSample: Codable, Equatable, Sendable {
     let recording: UUID
     let startedAt: Date
-    let embedding: SpeakerEmbedding
+    let embedding: VoicePrint<SpeakerModel>
+}
+
+nonisolated struct SharedSample: Codable, Sendable {
+    let recording: UUID
+    let startedAt: Date
+    let values: [Float]
+
+    init(_ sample: VoiceSample) {
+        recording = sample.recording
+        startedAt = sample.startedAt
+        values = sample.embedding.values
+    }
+
+    var sample: VoiceSample? {
+        VoicePrint(normalizing: values).map { VoiceSample(recording: recording, startedAt: startedAt, embedding: $0) }
+    }
 }
 
 nonisolated public struct VoiceProfile: Codable, Equatable, Sendable {
@@ -15,26 +32,25 @@ nonisolated public struct VoiceProfile: Codable, Equatable, Sendable {
     private static let conflictThreshold: Float = 0.35
 
     private(set) var format = Self.format
-    let modelVersion: String
+    private(set) var modelVersion = SpeakerModel.version
     private(set) var forgottenAt: Date?
     private(set) var samples: [VoiceSample] = []
     private(set) var searchedRecordings: Int?
 
-    init(modelVersion: String, forgottenAt: Date? = nil) {
-        self.modelVersion = modelVersion
+    init(forgottenAt: Date? = nil) {
         self.forgottenAt = forgottenAt
     }
 
     public var isTrusted: Bool { trustedMean != nil }
 
     public var reference: OwnVoiceReference? {
-        trustedMean.map { OwnVoiceReference(modelVersion: modelVersion, embedding: $0) }
+        trustedMean.map { OwnVoiceReference(embedding: $0) }
     }
 
-    var trustedMean: SpeakerEmbedding? { Self.trustedMean(of: samples, among: samples.count) }
+    var trustedMean: VoicePrint<SpeakerModel>? { Self.trustedMean(of: samples, among: samples.count) }
 
-    private static func trustedMean(of samples: [VoiceSample], among recordings: Int) -> SpeakerEmbedding? {
-        supporters(among: samples, of: recordings).flatMap { SpeakerEmbedding.mean(of: $0.map(\.embedding)) }
+    private static func trustedMean(of samples: [VoiceSample], among recordings: Int) -> VoicePrint<SpeakerModel>? {
+        supporters(among: samples, of: recordings).flatMap { VoicePrint<SpeakerModel>.mean(of: $0.map(\.embedding)) }
     }
 
     private static func supporters(among samples: [VoiceSample], of recordings: Int) -> [VoiceSample]? {
@@ -58,7 +74,7 @@ nonisolated public struct VoiceProfile: Codable, Equatable, Sendable {
             .suffix(capacity))
     }
 
-    private static func matching(_ voice: SpeakerEmbedding, in samples: [VoiceSample]) -> [VoiceSample] {
+    private static func matching(_ voice: VoicePrint<SpeakerModel>, in samples: [VoiceSample]) -> [VoiceSample] {
         samples.filter { $0.embedding.similarity(to: voice) >= agreementThreshold }
     }
 
@@ -87,19 +103,19 @@ nonisolated public struct VoiceProfile: Codable, Equatable, Sendable {
         if let date = shared.forgottenAt { forget(before: date) }
         if let date = forgottenAt { shared.forget(before: date) }
         guard sharingSamples else { return shared }
-        let established = Self.newest(shared.samples[modelVersion] ?? [])
+        let established = Self.newest((shared.samples[modelVersion] ?? []).compactMap(\.sample))
         if let voice = Self.trustedMean(of: established, among: established.count) {
             let combined = Self.newest(established + Self.matching(voice, in: samples))
             samples = Self.trustedMean(of: combined, among: combined.count) == nil ? established : combined
         }
-        if let supporters = Self.supporters(among: samples, of: samples.count) { shared.samples[modelVersion] = supporters }
+        if let supporters = Self.supporters(among: samples, of: samples.count) { shared.samples[modelVersion] = supporters.map(SharedSample.init) }
         return shared
     }
 }
 
-nonisolated package struct SharedVoice: Codable, Equatable, Sendable {
+nonisolated package struct SharedVoice: Codable, Sendable {
     private(set) var forgottenAt: Date?
-    fileprivate(set) var samples: [String: [VoiceSample]] = [:]
+    fileprivate(set) var samples: [String: [SharedSample]] = [:]
 
     package init() {}
 
@@ -111,8 +127,8 @@ nonisolated package struct SharedVoice: Codable, Equatable, Sendable {
     package func isWorthSaving(over saved: SharedVoice, now: Date) -> Bool {
         if forgottenAt != saved.forgottenAt { return true }
         return samples.contains { model, samples in
-            guard let newest = saved.samples[model]?.map(\.startedAt).max() else { return true }
-            return samples != saved.samples[model] && (samples.count < VoiceProfile.capacity || now.timeIntervalSince(newest) >= 86_400)
+            guard let published = saved.samples[model], let newest = published.map(\.startedAt).max() else { return true }
+            return samples.map(\.recording) != published.map(\.recording) && (samples.count < VoiceProfile.capacity || now.timeIntervalSince(newest) >= 86_400)
         }
     }
 }
@@ -195,17 +211,17 @@ public actor VoiceProfileStore {
 
     private func loaded() throws -> VoiceProfile {
         if let cached { return cached }
-        guard FileManager.default.fileExists(atPath: url.path) else { return remember(VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion)) }
+        guard FileManager.default.fileExists(atPath: url.path) else { return remember(VoiceProfile()) }
         let data = try Data(contentsOf: url)
         do {
             let origin = try JSONDecoder().decode(Origin.self, from: data)
-            guard origin.modelVersion == SpeakerEmbedder.modelVersion, origin.format == VoiceProfile.format else {
-                return remember(VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion, forgottenAt: origin.forgottenAt))
+            guard origin.modelVersion == SpeakerModel.version, origin.format == VoiceProfile.format else {
+                return remember(VoiceProfile(forgottenAt: origin.forgottenAt))
             }
             return remember(try JSONDecoder().decode(VoiceProfile.self, from: data))
         } catch is DecodingError {
             try FileManager.default.removeItem(at: url)
-            remember(VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion, forgottenAt: lifetime.withLock { $0.forgottenAt }))
+            remember(VoiceProfile(forgottenAt: lifetime.withLock { $0.forgottenAt }))
             throw VoiceFilterError.profileUnreadable
         }
     }

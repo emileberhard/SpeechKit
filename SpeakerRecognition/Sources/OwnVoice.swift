@@ -1,8 +1,17 @@
 import Foundation
+import VoicePrints
 
 nonisolated public struct OwnVoiceReference: Codable, Equatable, Sendable {
-    let modelVersion: String
-    let embedding: SpeakerEmbedding
+    let embedding: VoicePrint<SpeakerModel>?
+
+    init(embedding: VoicePrint<SpeakerModel>) {
+        self.embedding = embedding
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        embedding = try? container.decode(VoicePrint<SpeakerModel>.self, forKey: .embedding)
+    }
 }
 
 nonisolated public struct OwnVoice: Sendable {
@@ -12,17 +21,17 @@ nonisolated public struct OwnVoice: Sendable {
         let startedAt: Date
     }
 
-    let embedding: SpeakerEmbedding?
+    let embedding: VoicePrint<SpeakerModel>?
     private let lesson: Lesson?
 
-    init(embedding: SpeakerEmbedding?, store: VoiceProfileStore, recording: UUID, startedAt: Date) {
+    init(embedding: VoicePrint<SpeakerModel>?, store: VoiceProfileStore, recording: UUID, startedAt: Date) {
         self.embedding = embedding
         lesson = Lesson(store: store, recording: recording, startedAt: startedAt)
     }
 
     public init?(_ reference: OwnVoiceReference) {
-        guard reference.modelVersion == SpeakerEmbedder.modelVersion else { return nil }
-        embedding = reference.embedding
+        guard let embedding = reference.embedding else { return nil }
+        self.embedding = embedding
         lesson = nil
     }
 

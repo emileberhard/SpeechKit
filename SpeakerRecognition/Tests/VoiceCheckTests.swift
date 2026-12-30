@@ -2,6 +2,7 @@ import Foundation
 import os
 import SpeechKit
 import Testing
+import VoicePrints
 @testable import SpeakerRecognition
 
 private actor Signal {
@@ -24,7 +25,7 @@ private actor Signal {
 @Suite("Voice check", .serialized)
 struct VoiceCheckTests {
     private static let trustedProfile = Task {
-        var profile = VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion)
+        var profile = VoiceProfile()
         let embedding = try await SpeakerFixtures.embedder().embedding(of: SpeakerFixtures.speech("en-teen-note"))
         for _ in 0..<15 { profile.learn(embedding) }
         return profile
@@ -55,7 +56,7 @@ struct VoiceCheckTests {
     private static let shortRemark = Task {
         let own = try SpeakerFixtures.speech("en-short-long-rushed")
         let remark = Array(try SpeakerFixtures.speech("en-teen-note").prefix(16_000))
-        var profile = VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion)
+        var profile = VoiceProfile()
         let embedding = try await SpeakerFixtures.embedder().embedding(of: own)
         for _ in 0..<15 { profile.learn(embedding) }
         let remarkStart = Duration.seconds(Double(own.count + 4_800 + 5_120) / 16_000)
@@ -350,7 +351,7 @@ struct VoiceCheckTests {
         await release.open()
         #expect(failures.withLock { $0 } == 0)
         store.retire()
-        try await store.learn(SpeakerEmbedding(normalizing: [1, 0]), startedAt: .now)
+        try await store.learn(#require(VoicePrint<SpeakerModel>(normalizing: Array(repeating: 1, count: SpeakerModel.dimension))), startedAt: .now)
         #expect(try await store.profile().samples.isEmpty)
     }
 
@@ -408,7 +409,7 @@ struct VoiceCheckTests {
         let other = try SpeakerFixtures.speech("en-teen-note")
         let embedder = try SpeakerFixtures.embedder()
         let embedding = try await embedder.embedding(of: own)
-        var profile = VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion)
+        var profile = VoiceProfile()
         for _ in 0..<15 { profile.learn(embedding) }
         let store = VoiceProfileStore(accountDirectory: directory)
         let check = try VoiceCheck(voice: OwnVoice(embedding: profile.trustedMean, store: store, recording: UUID(), startedAt: .now),
@@ -442,9 +443,11 @@ struct VoiceCheckTests {
                                             voice: voice, onFailure: { _, _ in Issue.record("Unexpected failure") })
         #expect(result.text == "Mine." && result.outcome.path == .filtered)
 
-        let outdated = String(decoding: shared, as: UTF8.self).replacing(SpeakerEmbedder.modelVersion, with: "an-older-model")
-        #expect(OwnVoice(try JSONDecoder().decode(OwnVoiceReference.self, from: Data(outdated.utf8))) == nil)
-        #expect(VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion).reference == nil)
+        let outdated = String(decoding: shared, as: UTF8.self).replacing(SpeakerModel.version, with: "an-older-model")
+        for unusable in [outdated, #"{"modelVersion":"\#(SpeakerModel.version)","embedding":{"values":[1,0]}}"#] {
+            #expect(OwnVoice(try JSONDecoder().decode(OwnVoiceReference.self, from: Data(unusable.utf8))) == nil)
+        }
+        #expect(VoiceProfile().reference == nil)
     }
 
     @Test(.timeLimit(.minutes(1)), arguments: [

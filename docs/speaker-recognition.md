@@ -247,7 +247,7 @@ those words back with no break in six of six requests.
 
 ### Embeddings
 
-`SpeakerEmbedder` owns one Core ML model: [ReDimNet2+](https://huggingface.co/lab260/redimnet2-plus)
+`SpeakerEmbedder` makes `VoicePrint<SpeakerModel>` values with one Core ML model: [ReDimNet2+](https://huggingface.co/lab260/redimnet2-plus)
 B6, 12.7 million parameters, 192 dimensions, Apache-2.0 weights. Its input is
 exactly 2 s of 16 kHz audio; the spectrogram front end is part of the graph.
 The front end stays at 32-bit precision and the rest is stored and computed at
@@ -351,7 +351,8 @@ zone. The record holds the latest Forget My Voice and, per model version, at mos
   needs a query index, orphan cleanup and a separate forget record.
 - **Merging** takes the latest forget date, drops samples of recordings that
   started before it, counts each recording once and keeps the newest 24. Samples
-  of other model versions pass through unchanged.
+  of other model versions pass through as plain numbers, so an app with an older
+  model still applies a forget to them.
 - **The shared voice is established.** Only a trusted profile shares, and only the
   samples that support its voice. Once iCloud holds a trusted voice, a device
   adds only samples that match it, so a guest on one device cannot replace the

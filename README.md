@@ -5,6 +5,7 @@ transcription and crash-safe recording.
 The optional `DictationLibrary` product adds an account-fenced CloudKit archive.
 The optional `SpeakerRecognition` product adds device-local speaker recognition.
 The optional `SpeechDetection` product tells speech from other sound, on device.
+The optional `VoicePrints` product holds the voice prints it works with.
 
 ## Install
 
