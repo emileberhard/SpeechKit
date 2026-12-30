@@ -1,29 +1,35 @@
-import Foundation
-
 public protocol VoicePrintModel: Sendable {
     static var version: String { get }
+    static var dimension: Int { get }
 }
 
 public struct VoicePrint<Model: VoicePrintModel>: Equatable, Sendable {
     public let values: [Float]
 
-    public init(normalizing values: [Float]) {
-        let norm = values.reduce(0) { $0 + $1 * $1 }.squareRoot()
-        self.values = norm > 0 ? values.map { $0 / norm } : values
+    public init?(normalizing values: [Float]) {
+        let length = Self.length(of: values)
+        guard values.count == Model.dimension, length.isNormal else { return nil }
+        self.values = values.map { $0 / length }
     }
 
     public func similarity(to other: VoicePrint) -> Float {
-        zip(values, other.values).reduce(0) { $0 + $1.0 * $1.1 }
+        var similarity: Float = 0
+        for index in values.indices { similarity += values[index] * other.values[index] }
+        return similarity
     }
 
     public static func mean(of prints: [VoicePrint], weights: [Float]? = nil) -> VoicePrint? {
-        guard let first = prints.first else { return nil }
-        var sum = [Float](repeating: 0, count: first.values.count)
+        precondition(weights == nil || weights?.count == prints.count, "Every voice print needs its own weight")
+        var sum = [Float](repeating: 0, count: Model.dimension)
         for (index, print) in prints.enumerated() {
             let weight = weights?[index] ?? 1
             for (position, value) in print.values.enumerated() { sum[position] += value * weight }
         }
         return VoicePrint(normalizing: sum)
+    }
+
+    private static func length(of values: [Float]) -> Float {
+        values.reduce(0) { $0 + $1 * $1 }.squareRoot()
     }
 }
 
@@ -34,11 +40,16 @@ extension VoicePrint: Codable {
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        if let model = try container.decodeIfPresent(String.self, forKey: .model), model != Model.version {
+        let model = try container.decode(String.self, forKey: .model)
+        guard model == Model.version else {
             throw DecodingError.dataCorruptedError(forKey: .model, in: container,
                 debugDescription: "The voice print was made by \(model), not \(Model.version)")
         }
         values = try container.decode([Float].self, forKey: .values)
+        guard values.count == Model.dimension, abs(Self.length(of: values) - 1) < 0.001 else {
+            throw DecodingError.dataCorruptedError(forKey: .values, in: container,
+                debugDescription: "The voice print is not \(Model.dimension) numbers of unit length")
+        }
     }
 
     public func encode(to encoder: any Encoder) throws {

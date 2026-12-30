@@ -904,22 +904,25 @@ of numbers of unit length. `similarity(to:)` compares two, `mean(of:weights:)`
 combines several.
 
 A print belongs to the model that made it, and only prints of the same model can
-be compared. The model is therefore part of the type: declare it once with a
-`version` that changes whenever its weights, precision or input window do.
+be compared. The model is therefore part of the type: declare it once with the
+length of its prints and a `version` that changes whenever its weights, precision
+or input window do.
 
 ```swift
 import VoicePrints
 
 enum MyModel: VoicePrintModel {
     static let version = "my-model-1"
+    static let dimension = 192
 }
 
-let print = VoicePrint<MyModel>(normalizing: output)
+guard let print = VoicePrint<MyModel>(normalizing: output) else { return }
 ```
 
-The encoded form is `{"model": version, "values": [numbers]}` and stays stable.
-Decoding a print from another model throws. Prints in a `VoiceProfile` stored by
-SpeechKit 2.0 have no `model` and still decode; the profile checks its own.
+Numbers of another length, all zeros or not finite make no print, and neither does
+the mean of no prints. The encoded form is `{"model": version, "values": [numbers]}`
+and stays stable. Decoding throws for another model and for values that are not a
+print.
 
 ## Optional speaker recognition
 

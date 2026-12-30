@@ -5,6 +5,7 @@ import VoicePrints
 
 nonisolated enum SpeakerModel: VoicePrintModel {
     static let version = "redimnet2-plus-b6-8c27e71-fp16-2s"
+    static let dimension = 192
 }
 
 actor SpeakerEmbedder {
@@ -36,8 +37,10 @@ actor SpeakerEmbedder {
             for index in buffer.indices { buffer[index] = samples[index % samples.count] }
         }
         let output = try model.prediction(from: MLDictionaryFeatureProvider(dictionary: ["audio": input]))
-        guard let embedding = output.featureValue(for: "embedding")?.multiArrayValue else { throw SpeakerEmbedderError.missingOutput }
-        return VoicePrint<SpeakerModel>(normalizing: (0..<embedding.count).map { embedding[$0].floatValue })
+        guard let embedding = output.featureValue(for: "embedding")?.multiArrayValue,
+              let print = VoicePrint<SpeakerModel>(normalizing: (0..<embedding.count).map { embedding[$0].floatValue })
+        else { throw SpeakerEmbedderError.unusableOutput }
+        return print
     }
 
     func embedding(of samples: [Float]) throws -> VoicePrint<SpeakerModel> {
@@ -53,7 +56,7 @@ actor SpeakerEmbedder {
 
 nonisolated enum SpeakerEmbedderError: Error, Equatable {
     case emptyAudio
-    case missingOutput
+    case unusableOutput
 }
 
 nonisolated enum PCM16Samples {

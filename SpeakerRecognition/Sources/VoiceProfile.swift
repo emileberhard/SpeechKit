@@ -22,7 +22,7 @@ nonisolated public struct VoiceProfile: Codable, Equatable, Sendable {
     public var isTrusted: Bool { trustedMean != nil }
 
     public var reference: OwnVoiceReference? {
-        trustedMean.map { OwnVoiceReference(modelVersion: modelVersion, embedding: $0) }
+        trustedMean.map { OwnVoiceReference(embedding: $0) }
     }
 
     var learnedSince: Date { historySince ?? createdAt }

@@ -74,7 +74,7 @@ nonisolated private func axis(_ index: Int, _ weight: Float = 1, plus other: Int
     var values = [Float](repeating: 0, count: 192)
     values[index] = weight
     if let other { values[other] += otherWeight }
-    return VoicePrint<SpeakerModel>(normalizing: values)
+    return VoicePrint<SpeakerModel>(normalizing: values)!
 }
 
 @Suite("Speaker model")
@@ -85,7 +85,7 @@ struct SpeakerModelTests {
         let embedder = try SpeakerFixtures.embedder()
         for (name, expected) in reference.embeddings {
             let produced = try await embedder.embedding(ofWindow: Array(try SpeakerFixtures.speech(name).prefix(SpeakerEmbedder.windowSamples)))
-            #expect(produced.similarity(to: VoicePrint<SpeakerModel>(normalizing: expected)) >= 0.99, "\(name)")
+            #expect(try produced.similarity(to: #require(VoicePrint<SpeakerModel>(normalizing: expected))) >= 0.99, "\(name)")
         }
     }
 }
@@ -357,29 +357,6 @@ struct VoiceProfileTests {
         try Data(#"{"modelVersion":"an-older-model","createdAt":0,"exemplars":[]}"#.utf8).write(to: file)
         #expect(try await VoiceProfileStore(accountDirectory: directory).profile().modelVersion == SpeakerModel.version)
         #expect(!FileManager.default.fileExists(atPath: file.path))
-    }
-
-    @Test func aProfileStoredBySpeechKit2KeepsTheVoiceItLearned() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let sample = #"{"values":[0.6,0.8,0]}"#
-        let stored = #"{"modelVersion":"redimnet2-plus-b6-8c27e71-fp16-2s","createdAt":788918400,"historySince":786326400,"#
-            + #""searchedRecordings":12,"samples":["# + Array(repeating: sample, count: 5).joined(separator: ",") + "]}"
-        let file = directory.appending(path: "VoiceProfile.json")
-        try Data(stored.utf8).write(to: file)
-
-        let profile = try await VoiceProfileStore(accountDirectory: directory).profile()
-        #expect(profile.samples.map(\.values) == Array(repeating: [0.6, 0.8, 0], count: 5))
-        #expect(profile.isTrusted)
-        #expect(profile.learnedSince == Date(timeIntervalSinceReferenceDate: 786_326_400))
-        #expect(try Data(contentsOf: file) == Data(stored.utf8))
-    }
-
-    @Test func aReferenceSharedBySpeechKit2StillFilters() throws {
-        let stored = #"{"modelVersion":"redimnet2-plus-b6-8c27e71-fp16-2s","embedding":{"values":[0.6,0.8,0]}}"#
-        let reference = try JSONDecoder().decode(OwnVoiceReference.self, from: Data(stored.utf8))
-        #expect(try #require(OwnVoice(reference)).embedding?.values == [0.6, 0.8, 0])
     }
 
     @Test func anUnreadableProfileIsReportedOnceAndLearnedAgain() async throws {

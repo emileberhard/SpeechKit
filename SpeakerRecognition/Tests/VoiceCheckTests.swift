@@ -351,7 +351,7 @@ struct VoiceCheckTests {
         await release.open()
         #expect(failures.withLock { $0 } == 0)
         store.retire()
-        try await store.learn(VoicePrint<SpeakerModel>(normalizing: [1, 0]), startedAt: .now)
+        try await store.learn(#require(VoicePrint<SpeakerModel>(normalizing: Array(repeating: 1, count: SpeakerModel.dimension))), startedAt: .now)
         #expect(try await store.profile().samples.isEmpty)
     }
 
@@ -444,7 +444,9 @@ struct VoiceCheckTests {
         #expect(result.text == "Mine." && result.outcome.path == .filtered)
 
         let outdated = String(decoding: shared, as: UTF8.self).replacing(SpeakerModel.version, with: "an-older-model")
-        #expect(OwnVoice(try JSONDecoder().decode(OwnVoiceReference.self, from: Data(outdated.utf8))) == nil)
+        for unusable in [outdated, #"{"modelVersion":"\#(SpeakerModel.version)","embedding":{"values":[1,0]}}"#] {
+            #expect(OwnVoice(try JSONDecoder().decode(OwnVoiceReference.self, from: Data(unusable.utf8))) == nil)
+        }
         #expect(VoiceProfile(modelVersion: SpeakerModel.version, createdAt: .now).reference == nil)
     }
 

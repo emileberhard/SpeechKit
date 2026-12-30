@@ -2,19 +2,15 @@ import Foundation
 import VoicePrints
 
 nonisolated public struct OwnVoiceReference: Codable, Equatable, Sendable {
-    let modelVersion: String
     let embedding: VoicePrint<SpeakerModel>?
 
-    init(modelVersion: String, embedding: VoicePrint<SpeakerModel>) {
-        self.modelVersion = modelVersion
+    init(embedding: VoicePrint<SpeakerModel>) {
         self.embedding = embedding
     }
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        modelVersion = try container.decode(String.self, forKey: .modelVersion)
-        embedding = modelVersion == SpeakerModel.version
-            ? try container.decode(VoicePrint<SpeakerModel>.self, forKey: .embedding) : nil
+        embedding = try? container.decode(VoicePrint<SpeakerModel>.self, forKey: .embedding)
     }
 }
 
