@@ -245,7 +245,7 @@ those words back with no break in six of six requests.
 
 ### Embeddings
 
-`SpeakerEmbedder` owns one Core ML model: [ReDimNet2+](https://huggingface.co/lab260/redimnet2-plus)
+`SpeakerEmbedder` makes `VoicePrint<SpeakerModel>` values with one Core ML model: [ReDimNet2+](https://huggingface.co/lab260/redimnet2-plus)
 B6, 12.7 million parameters, 192 dimensions, Apache-2.0 weights. Its input is
 exactly 2 s of 16 kHz audio; the spectrogram front end is part of the graph.
 The front end stays at 32-bit precision and the rest is stored and computed at

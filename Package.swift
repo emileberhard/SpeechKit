@@ -16,12 +16,15 @@ let package = Package(
         ),
         .library(name: "DictationLibrary", targets: ["DictationLibrary"]),
         .library(name: "SpeakerRecognition", targets: ["SpeakerRecognition"]),
-        .library(name: "SpeechDetection", targets: ["SpeechDetection"])
+        .library(name: "SpeechDetection", targets: ["SpeechDetection"]),
+        .library(name: "VoicePrints", targets: ["VoicePrints"])
     ],
     targets: [
         .target(name: "SpeechDetection", path: "SpeechDetection/Sources", resources: [.copy("Resources/SileroVAD.weights"), .copy("Resources/NOTICE.md")], swiftSettings: swiftSettings),
         .testTarget(name: "SpeechDetectionTests", dependencies: ["SpeechDetection"], path: "SpeechDetection/Tests", resources: [.process("Fixtures")], swiftSettings: swiftSettings),
-        .target(name: "SpeakerRecognition", dependencies: ["SpeechKit"], path: "SpeakerRecognition/Sources", resources: [.copy("Resources/SpeakerModel.mlmodelc"), .copy("Resources/Apache-2.0.txt"), .copy("Resources/NOTICE.md")], swiftSettings: swiftSettings),
+        .target(name: "SpeakerRecognition", dependencies: ["SpeechKit", "VoicePrints"], path: "SpeakerRecognition/Sources", resources: [.copy("Resources/SpeakerModel.mlmodelc"), .copy("Resources/Apache-2.0.txt"), .copy("Resources/NOTICE.md")], swiftSettings: swiftSettings),
+        .target(name: "VoicePrints", path: "VoicePrints/Sources", swiftSettings: swiftSettings),
+        .testTarget(name: "VoicePrintsTests", dependencies: ["VoicePrints"], path: "VoicePrints/Tests", swiftSettings: swiftSettings),
         .testTarget(name: "SpeakerRecognitionTests", dependencies: ["SpeakerRecognition"], path: "SpeakerRecognition/Tests", resources: [.process("Fixtures")], swiftSettings: swiftSettings),
         .target(name: "DictationLibrary", dependencies: ["SpeechKit"], path: "DictationLibrary/Sources", swiftSettings: swiftSettings),
         .testTarget(name: "DictationLibraryTests", dependencies: ["DictationLibrary"], path: "DictationLibrary/Tests", swiftSettings: swiftSettings),

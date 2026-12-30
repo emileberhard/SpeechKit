@@ -1,5 +1,6 @@
 import Foundation
 import os
+import VoicePrints
 
 nonisolated public struct VoiceProfile: Codable, Equatable, Sendable {
     static let capacity = 24
@@ -9,7 +10,7 @@ nonisolated public struct VoiceProfile: Codable, Equatable, Sendable {
 
     let modelVersion: String
     let createdAt: Date
-    private(set) var samples: [SpeakerEmbedding] = []
+    private(set) var samples: [VoicePrint<SpeakerModel>] = []
     private(set) var historySince: Date?
     private(set) var searchedRecordings: Int?
 
@@ -26,9 +27,9 @@ nonisolated public struct VoiceProfile: Codable, Equatable, Sendable {
 
     var learnedSince: Date { historySince ?? createdAt }
 
-    var trustedMean: SpeakerEmbedding? { trustedMean(among: samples.count) }
+    var trustedMean: VoicePrint<SpeakerModel>? { trustedMean(among: samples.count) }
 
-    private func trustedMean(among recordings: Int) -> SpeakerEmbedding? {
+    private func trustedMean(among recordings: Int) -> VoicePrint<SpeakerModel>? {
         let required = max(Self.minimumSupport, recordings / 2 + 1)
         guard samples.count >= required else { return nil }
         let majority = samples.map { sample in
@@ -40,10 +41,10 @@ nonisolated public struct VoiceProfile: Codable, Equatable, Sendable {
             }
         }
         guard consistent.count >= required else { return nil }
-        return SpeakerEmbedding.mean(of: consistent.map(\.sample))
+        return VoicePrint<SpeakerModel>.mean(of: consistent.map(\.sample))
     }
 
-    mutating func learn(_ sample: SpeakerEmbedding) {
+    mutating func learn(_ sample: VoicePrint<SpeakerModel>) {
         samples = Array((samples + [sample]).suffix(Self.capacity))
     }
 
@@ -81,7 +82,7 @@ public actor VoiceProfileStore {
         OwnVoice(embedding: try loaded().trustedMean, store: self, startedAt: startedAt)
     }
 
-    func learn(_ sample: SpeakerEmbedding, startedAt: Date) throws {
+    func learn(_ sample: VoicePrint<SpeakerModel>, startedAt: Date) throws {
         try Task.checkCancellation()
         guard isCurrent(startedAt: startedAt) else { return }
         var profile = try loaded()
@@ -124,11 +125,11 @@ public actor VoiceProfileStore {
 
     private func loaded() throws -> VoiceProfile {
         if let cached { return cached }
-        guard FileManager.default.fileExists(atPath: url.path) else { return remember(VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion, createdAt: .now)) }
+        guard FileManager.default.fileExists(atPath: url.path) else { return remember(VoiceProfile(modelVersion: SpeakerModel.version, createdAt: .now)) }
         let data = try Data(contentsOf: url)
         struct Origin: Decodable { let modelVersion: String }
         do {
-            guard try JSONDecoder().decode(Origin.self, from: data).modelVersion == SpeakerEmbedder.modelVersion else {
+            guard try JSONDecoder().decode(Origin.self, from: data).modelVersion == SpeakerModel.version else {
                 try discard(createdAt: .now)
                 return try loaded()
             }
@@ -140,7 +141,7 @@ public actor VoiceProfileStore {
     }
 
     private func discard(createdAt date: Date) throws {
-        cached = VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion, createdAt: date)
+        cached = VoiceProfile(modelVersion: SpeakerModel.version, createdAt: date)
         guard FileManager.default.fileExists(atPath: url.path) else { return }
         try FileManager.default.removeItem(at: url)
     }

@@ -1,6 +1,7 @@
 import Accelerate
 import Foundation
 import os
+import VoicePrints
 
 nonisolated struct VoicedPieceSegmenter: Sendable {
     static let frameLength = 400
@@ -84,7 +85,7 @@ nonisolated struct VoicedPieceSegmenter: Sendable {
 
 nonisolated struct VoicedPiece: Sendable {
     let samples: Range<Int>
-    let embedding: SpeakerEmbedding
+    let embedding: VoicePrint<SpeakerModel>
 }
 
 nonisolated final class VoiceWatch: Sendable {
@@ -99,7 +100,7 @@ nonisolated final class VoiceWatch: Sendable {
     private let admittedBytes = OSAllocatedUnfairLock(initialState: 0)
     private let listening: Task<VoiceRecording, any Error>
 
-    init(modelURL: URL, ownVoice: SpeakerEmbedding?) {
+    init(modelURL: URL, ownVoice: VoicePrint<SpeakerModel>?) {
         let (stream, input) = AsyncStream<Input>.makeStream()
         self.input = input
         listening = Task { try await Self.listen(to: stream, modelURL: modelURL, ownVoice: ownVoice) }
@@ -137,7 +138,7 @@ nonisolated final class VoiceWatch: Sendable {
         get async throws { try await listening.value }
     }
 
-    @concurrent private static func listen(to stream: AsyncStream<Input>, modelURL: URL, ownVoice: SpeakerEmbedding?) async throws -> VoiceRecording {
+    @concurrent private static func listen(to stream: AsyncStream<Input>, modelURL: URL, ownVoice: VoicePrint<SpeakerModel>?) async throws -> VoiceRecording {
         var listener = VoiceListener(embedder: try SpeakerEmbedder(modelURL: modelURL), ownVoice: ownVoice)
         for await chunk in stream {
             try Task.checkCancellation()
@@ -155,14 +156,14 @@ nonisolated struct VoiceListener: Sendable {
     private static let stepSamples = SpeakerEmbedder.sampleRate
 
     private let embedder: SpeakerEmbedder
-    private let ownVoice: SpeakerEmbedding?
+    private let ownVoice: VoicePrint<SpeakerModel>?
     private var pcm = PCM16Audio()
     private var segmenter = VoicedPieceSegmenter()
     private var pieces: [VoicedPiece] = []
     private var windows: [VoicedPiece] = []
     private var isComplete = true
 
-    init(embedder: SpeakerEmbedder, ownVoice: SpeakerEmbedding?) {
+    init(embedder: SpeakerEmbedder, ownVoice: VoicePrint<SpeakerModel>?) {
         self.embedder = embedder
         self.ownVoice = ownVoice
     }
@@ -193,7 +194,7 @@ nonisolated struct VoiceListener: Sendable {
         if heard.last?.samples.upperBound != piece.upperBound {
             heard.append(try await embedded(max(piece.lowerBound, piece.upperBound - SpeakerEmbedder.windowSamples)..<piece.upperBound))
         }
-        pieces.append(VoicedPiece(samples: piece, embedding: SpeakerEmbedding.mean(of: heard.map(\.embedding))!))
+        pieces.append(VoicedPiece(samples: piece, embedding: VoicePrint<SpeakerModel>.mean(of: heard.map(\.embedding))!))
     }
 
     private func embedded(_ range: Range<Int>) async throws -> VoicedPiece {
@@ -225,7 +226,7 @@ nonisolated struct VoiceRecording: Sendable {
     let pieces: [VoicedPiece]
     let isComplete: Bool
     let windows: [VoicedPiece]
-    let ownVoice: SpeakerEmbedding?
+    let ownVoice: VoicePrint<SpeakerModel>?
 
     var otherVoiceHeard: Bool {
         guard pieces.count >= 2 else { return false }
@@ -256,13 +257,13 @@ nonisolated struct VoiceRecording: Sendable {
         }
     }
 
-    var learningSample: SpeakerEmbedding? {
+    var learningSample: VoicePrint<SpeakerModel>? {
         guard isComplete, !containsMixedVoices, pieces.reduce(0, { $0 + $1.samples.count }) >= Self.minimumLearningSamples else { return nil }
         return Self.voice(of: pieces)
     }
 
-    private static func voice(of pieces: [VoicedPiece]) -> SpeakerEmbedding {
-        SpeakerEmbedding.mean(of: pieces.map(\.embedding), weights: pieces.map { Float($0.samples.count) })!
+    private static func voice(of pieces: [VoicedPiece]) -> VoicePrint<SpeakerModel> {
+        VoicePrint<SpeakerModel>.mean(of: pieces.map(\.embedding), weights: pieces.map { Float($0.samples.count) })!
     }
 }
 
@@ -306,7 +307,7 @@ nonisolated struct SpeakerAudio: Sendable {
     let embedder: SpeakerEmbedder
     let pcm: PCM16Audio
 
-    @concurrent func embedding(of ranges: [Range<Int>]) async throws -> SpeakerEmbedding {
+    @concurrent func embedding(of ranges: [Range<Int>]) async throws -> VoicePrint<SpeakerModel> {
         try await embedder.embedding(of: ranges.flatMap(pcm.samples))
     }
 }

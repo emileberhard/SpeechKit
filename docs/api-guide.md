@@ -897,6 +897,30 @@ frames. After a gap, start a new one. It throws `VoiceActivityDetectorError` for
 another frame length and for a sample outside −1 to 1, and then still knows
 exactly what it knew before that frame.
 
+## Voice prints
+
+`VoicePrint` in the `VoicePrints` product is one voice as a model hears it: a list
+of numbers of unit length. `similarity(to:)` compares two, `mean(of:weights:)`
+combines several.
+
+A print belongs to the model that made it, and only prints of the same model can
+be compared. The model is therefore part of the type: declare it once with a
+`version` that changes whenever its weights, precision or input window do.
+
+```swift
+import VoicePrints
+
+enum MyModel: VoicePrintModel {
+    static let version = "my-model-1"
+}
+
+let print = VoicePrint<MyModel>(normalizing: output)
+```
+
+The encoded form is `{"model": version, "values": [numbers]}` and stays stable.
+Decoding a print from another model throws. Prints in a `VoiceProfile` stored by
+SpeechKit 2.0 have no `model` and still decode; the profile checks its own.
+
 ## Optional speaker recognition
 
 Add the `SpeakerRecognition` product only to targets that recognize speakers.

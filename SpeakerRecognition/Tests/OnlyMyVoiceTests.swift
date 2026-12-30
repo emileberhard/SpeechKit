@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import SpeechKit
 import Testing
+import VoicePrints
 @testable import SpeakerRecognition
 
 enum SpeakerFixtures {
@@ -69,22 +70,22 @@ enum SpeakerFixtures {
     static let silence = [Float](repeating: 0, count: 16_000)
 }
 
-nonisolated private func axis(_ index: Int, _ weight: Float = 1, plus other: Int? = nil, _ otherWeight: Float = 0) -> SpeakerEmbedding {
+nonisolated private func axis(_ index: Int, _ weight: Float = 1, plus other: Int? = nil, _ otherWeight: Float = 0) -> VoicePrint<SpeakerModel> {
     var values = [Float](repeating: 0, count: 192)
     values[index] = weight
     if let other { values[other] += otherWeight }
-    return SpeakerEmbedding(normalizing: values)
+    return VoicePrint<SpeakerModel>(normalizing: values)
 }
 
 @Suite("Speaker model")
 struct SpeakerModelTests {
     @Test func theBundledModelEmbedsSpeechLikeTheReference() async throws {
         let reference = try SpeakerFixtures.reference()
-        #expect(reference.modelVersion == SpeakerEmbedder.modelVersion)
+        #expect(reference.modelVersion == SpeakerModel.version)
         let embedder = try SpeakerFixtures.embedder()
         for (name, expected) in reference.embeddings {
             let produced = try await embedder.embedding(ofWindow: Array(try SpeakerFixtures.speech(name).prefix(SpeakerEmbedder.windowSamples)))
-            #expect(produced.similarity(to: SpeakerEmbedding(normalizing: expected)) >= 0.99, "\(name)")
+            #expect(produced.similarity(to: VoicePrint<SpeakerModel>(normalizing: expected)) >= 0.99, "\(name)")
         }
     }
 }
@@ -142,7 +143,7 @@ struct VoiceWatchTests {
     }
 
     @Test func aDifferentSpeakerCanBecomeTheMajority() async throws {
-        var profile = VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion, createdAt: .distantPast)
+        var profile = VoiceProfile(modelVersion: SpeakerModel.version, createdAt: .distantPast)
         for _ in 0..<24 { profile.learn(axis(0)) }
         #expect(profile.isTrusted)
         let embedder = try SpeakerFixtures.embedder()
@@ -278,8 +279,8 @@ struct VoiceFilterTests {
         ("a split user", [0: axis(0), 1: axis(0, 0.6, plus: 2, 0.8)]),
         ("the user's other label matches only this recording", [0: axis(0, 0.8, plus: 3, 0.6), 1: axis(3)]),
         ("the user is not recognizably there", [0: axis(1), 1: axis(2)]),
-    ] as [(String, [Int: SpeakerEmbedding])])
-    func everythingIsKeptWhenNoLabelIsRejectedTwice(_ name: String, embeddings: [Int: SpeakerEmbedding]) {
+    ] as [(String, [Int: VoicePrint<SpeakerModel>])])
+    func everythingIsKeptWhenNoLabelIsRejectedTwice(_ name: String, embeddings: [Int: VoicePrint<SpeakerModel>]) {
         let labels = VoiceFilter.labels(in: [phrase(0, "a", seconds: 4), phrase(1, "b", seconds: 4, at: 5_000)])
         #expect(VoiceFilter.keptSpeakers(of: labels, embeddings: embeddings, ownVoice: axis(0), dropsUnjudged: true) == nil, "\(name)")
     }
@@ -287,12 +288,12 @@ struct VoiceFilterTests {
 
 @Suite("Voice profile")
 struct VoiceProfileTests {
-    private func near(_ index: Int, _ seed: Int) -> SpeakerEmbedding {
+    private func near(_ index: Int, _ seed: Int) -> VoicePrint<SpeakerModel> {
         axis(index, 1, plus: 10 + seed, 0.2)
     }
 
     @Test func anOutlierNeitherDefinesNorDisablesTheVoice() throws {
-        var profile = VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion, createdAt: .now)
+        var profile = VoiceProfile(modelVersion: SpeakerModel.version, createdAt: .now)
         for seed in 0..<4 { profile.learn(near(0, seed)) }
         profile.learn(axis(1))
         #expect(!profile.isTrusted)
@@ -304,7 +305,7 @@ struct VoiceProfileTests {
     }
 
     @Test func aWeakPairCannotVetoTheRestOfTheVoice() throws {
-        var profile = VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion, createdAt: .now)
+        var profile = VoiceProfile(modelVersion: SpeakerModel.version, createdAt: .now)
         for _ in 0..<6 { profile.learn(axis(0)) }
         profile.learn(axis(0, 0.7, plus: 1, 0.7))
         profile.learn(axis(0, 0.7, plus: 1, -0.7))
@@ -313,7 +314,7 @@ struct VoiceProfileTests {
 
     @Test(arguments: [(6, 1), (11, 2), (10, 4)])
     func ambiguousSamplesCannotBreakATie(perSpeaker: Int, ambiguous: Int) {
-        var profile = VoiceProfile(modelVersion: SpeakerEmbedder.modelVersion, createdAt: .now)
+        var profile = VoiceProfile(modelVersion: SpeakerModel.version, createdAt: .now)
         for _ in 0..<perSpeaker {
             profile.learn(axis(0))
             profile.learn(axis(1))
@@ -336,7 +337,7 @@ struct VoiceProfileTests {
         _ = try await store.learn(from: Array(repeating: .quiet(startedAt: .now), count: 5))
         try await store.learn(near(0, 0), startedAt: .now)
         let saved = try JSONDecoder().decode(Released.self, from: Data(contentsOf: directory.appending(path: "VoiceProfile.json")))
-        #expect(saved.modelVersion == SpeakerEmbedder.modelVersion && saved.samples.count == 1 && saved.historySince == nil)
+        #expect(saved.modelVersion == SpeakerModel.version && saved.samples.count == 1 && saved.historySince == nil)
     }
 
     @Test func theStoreKeepsTheProfileOutOfBackupsAndForgetsItWhenTheModelChanges() async throws {
@@ -354,15 +355,38 @@ struct VoiceProfileTests {
         #expect(try await store.profile().trustedMean == nil)
 
         try Data(#"{"modelVersion":"an-older-model","createdAt":0,"exemplars":[]}"#.utf8).write(to: file)
-        #expect(try await VoiceProfileStore(accountDirectory: directory).profile().modelVersion == SpeakerEmbedder.modelVersion)
+        #expect(try await VoiceProfileStore(accountDirectory: directory).profile().modelVersion == SpeakerModel.version)
         #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+
+    @Test func aProfileStoredBySpeechKit2KeepsTheVoiceItLearned() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let sample = #"{"values":[0.6,0.8,0]}"#
+        let stored = #"{"modelVersion":"redimnet2-plus-b6-8c27e71-fp16-2s","createdAt":788918400,"historySince":786326400,"#
+            + #""searchedRecordings":12,"samples":["# + Array(repeating: sample, count: 5).joined(separator: ",") + "]}"
+        let file = directory.appending(path: "VoiceProfile.json")
+        try Data(stored.utf8).write(to: file)
+
+        let profile = try await VoiceProfileStore(accountDirectory: directory).profile()
+        #expect(profile.samples.map(\.values) == Array(repeating: [0.6, 0.8, 0], count: 5))
+        #expect(profile.isTrusted)
+        #expect(profile.learnedSince == Date(timeIntervalSinceReferenceDate: 786_326_400))
+        #expect(try Data(contentsOf: file) == Data(stored.utf8))
+    }
+
+    @Test func aReferenceSharedBySpeechKit2StillFilters() throws {
+        let stored = #"{"modelVersion":"redimnet2-plus-b6-8c27e71-fp16-2s","embedding":{"values":[0.6,0.8,0]}}"#
+        let reference = try JSONDecoder().decode(OwnVoiceReference.self, from: Data(stored.utf8))
+        #expect(try #require(OwnVoice(reference)).embedding?.values == [0.6, 0.8, 0])
     }
 
     @Test func anUnreadableProfileIsReportedOnceAndLearnedAgain() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try Data(#"{"modelVersion":"\#(SpeakerEmbedder.modelVersion)"}"#.utf8).write(to: directory.appending(path: "VoiceProfile.json"))
+        try Data(#"{"modelVersion":"\#(SpeakerModel.version)"}"#.utf8).write(to: directory.appending(path: "VoiceProfile.json"))
 
         let store = VoiceProfileStore(accountDirectory: directory)
         await #expect(throws: VoiceFilterError.profileUnreadable) { try await store.profile() }

@@ -106,7 +106,7 @@ migration fix-its do, would keep the hop without documenting which work needs it
 ## Build and release ownership
 
 The public package remains SwiftPM-only. Its products require Apple frameworks,
-except `SpeechDetection`, which also runs on Linux. Hosted macOS tests and a
+except `SpeechDetection` and `VoicePrints`, which also run on Linux. Hosted macOS tests and a
 generic iOS Release build cover the Apple platforms. `DictationLibrary`'s
 generated Xcode scheme includes its `SpeechKit` dependency, so unsigned iOS
 builds of it, `SpeakerRecognition` and `SpeechDetection` cover all products without

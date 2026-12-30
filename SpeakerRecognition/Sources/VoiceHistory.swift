@@ -1,4 +1,5 @@
 import Foundation
+import VoicePrints
 
 nonisolated public struct VoiceHistoryRecording: Sendable {
     private static let longest: TimeInterval = 120
@@ -20,7 +21,7 @@ nonisolated public struct VoiceHistoryRecording: Sendable {
 
 nonisolated public struct VoiceHistory: Sendable {
     struct Sample: Sendable {
-        let embedding: SpeakerEmbedding
+        let embedding: VoicePrint<SpeakerModel>
         let startedAt: Date
     }
 

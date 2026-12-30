@@ -1,7 +1,8 @@
 # SpeechKit
 
-A public SwiftPM library with four products: `SpeechKit` and the optional
-`DictationLibrary`, `SpeakerRecognition` and `SpeechDetection`. It targets iOS 26 and macOS 26 with Swift 6.4.
+A public SwiftPM library with five products: `SpeechKit` and the optional
+`DictationLibrary`, `SpeakerRecognition`, `SpeechDetection` and `VoicePrints`.
+It targets iOS 26 and macOS 26 with Swift 6.4.
 
 Read the part of [docs/architecture.md](docs/architecture.md) or
 [docs/speaker-recognition.md](docs/speaker-recognition.md) that covers what you
@@ -18,6 +19,7 @@ the behavior.
 | `DictationLibrary/Sources` | Account-fenced capture, CloudKit publication and explicit archive replication |
 | `SpeakerRecognition/Sources` | The speaker model, recognition policy, voice profiles and history replay |
 | `SpeechDetection/Sources` | Whether a frame of audio is speech: Silero VAD's weights and their evaluation |
+| `VoicePrints/Sources` | What a voice print is and how two of the same model compare |
 
 Adapters own wire formats and limits; core APIs stay provider-neutral. Apps own
 settings, account isolation, directories, diagnostics and background time.

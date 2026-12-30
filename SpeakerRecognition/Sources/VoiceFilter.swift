@@ -1,5 +1,6 @@
 import Foundation
 import SpeechKit
+import VoicePrints
 
 nonisolated struct SpeakerLabel: Equatable, Sendable {
     let speaker: Int
@@ -56,7 +57,7 @@ nonisolated enum VoiceFilter {
         }
     }
 
-    static func keptSpeakers(of labels: [SpeakerLabel], embeddings: [Int: SpeakerEmbedding], ownVoice: SpeakerEmbedding,
+    static func keptSpeakers(of labels: [SpeakerLabel], embeddings: [Int: VoicePrint<SpeakerModel>], ownVoice: VoicePrint<SpeakerModel>,
                              dropsUnjudged: Bool) -> Set<Int>? {
         let judged = labels.filter(\.isJudged).compactMap { label in
             embeddings[label.speaker].map { (label: label, embedding: $0) }
