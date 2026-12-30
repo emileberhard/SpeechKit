@@ -5,6 +5,8 @@ struct BoundedCloud: LibraryCloud {
     private static let callLimit = Duration.seconds(90)
     private static let slowestBytesPerSecond: Int64 = 16 * 1_024
 
+    static let timeout = DictationLibraryError.cloudFailure(domain: NSURLErrorDomain, code: NSURLErrorTimedOut)
+
     let cloud: any LibraryCloud
     var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
 
@@ -20,7 +22,7 @@ struct BoundedCloud: LibraryCloud {
     }
 
     private func bounded<T: Sendable>(_ limit: Duration = limit(), _ operation: @escaping @Sendable () async throws -> T) async throws -> T {
-        try await Self.bounded(limit, sleep: sleep, expired: DictationLibraryError.cloudFailure(domain: NSURLErrorDomain, code: NSURLErrorTimedOut), operation)
+        try await Self.bounded(limit, sleep: sleep, expired: Self.timeout, operation)
     }
 
     static func bounded<T: Sendable>(_ limit: Duration, sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }, expired: any Error, _ operation: @escaping @Sendable () async throws -> T) async throws -> T {
@@ -62,4 +64,16 @@ struct BoundedCloud: LibraryCloud {
     func originalChunk(_ id: CKRecord.ID) async throws -> Data {
         try await bounded(Self.limit(bytes: Int64(DictationLibrarySchema.chunkBytes))) { try await cloud.originalChunk(id) }
     }
+}
+
+struct BoundedRecordCloud: LibraryRecordCloud {
+    let cloud: any LibraryRecordCloud
+
+    private func bounded<T: Sendable>(_ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await BoundedCloud.bounded(BoundedCloud.limit(), expired: BoundedCloud.timeout, operation)
+    }
+
+    func accountIdentifier() async throws -> String? { try await bounded { try await cloud.accountIdentifier() } }
+    func record(named name: String) async throws -> CKRecord? { try await bounded { try await cloud.record(named: name) } }
+    func save(_ record: CKRecord) async throws { try await bounded { try await cloud.save(record) } }
 }

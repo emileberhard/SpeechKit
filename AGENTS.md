@@ -1,10 +1,10 @@
 # SpeechKit
 
 A public SwiftPM package: the `SpeechKit` library, the optional
-`DictationLibrary`, `SpeakerRecognition`, `SpeechDetection` and `VoicePrints`, and
-the `speechkit` command for scripts and other languages. It targets iOS 26 and
-macOS 26 with Swift 6.4; `SpeechKit`, `SpeechDetection`, `VoicePrints` and the
-command also run on Linux.
+`DictationLibrary`, `SpeakerRecognition`, `VoiceLibrary`, `SpeechDetection` and
+`VoicePrints`, and the `speechkit` command for scripts and other languages. It
+targets iOS 26 and macOS 26 with Swift 6.4; `SpeechKit`, `SpeechDetection`,
+`VoicePrints` and the command also run on Linux.
 
 Read the part of [docs/architecture.md](docs/architecture.md) or
 [docs/speaker-recognition.md](docs/speaker-recognition.md) that covers what you
@@ -21,6 +21,7 @@ the behavior.
 | `SpeechKit/Sources/Shared/Linux` | What Foundation lacks on Linux: the WebSocket client, uploads and logging |
 | `DictationLibrary/Sources` | Account-fenced capture, CloudKit publication and explicit archive replication |
 | `SpeakerRecognition/Sources` | The speaker model, recognition policy, voice profiles and history replay |
+| `VoiceLibrary/Sources` | Sharing the learned voice through the dictation library's iCloud zone |
 | `SpeechDetection/Sources` | Whether a frame of audio is speech: Silero VAD's weights and their evaluation |
 | `VoicePrints/Sources` | What a voice print is and how two of the same model compare |
 | `SpeechKitCommand/Sources` | The `speechkit` command's options, file decoding and JSON; everything else belongs in a library product |

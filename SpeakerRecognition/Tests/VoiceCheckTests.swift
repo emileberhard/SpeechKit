@@ -25,7 +25,7 @@ private actor Signal {
 @Suite("Voice check", .serialized)
 struct VoiceCheckTests {
     private static let trustedProfile = Task {
-        var profile = VoiceProfile(modelVersion: SpeakerModel.version, createdAt: .now)
+        var profile = VoiceProfile()
         let embedding = try await SpeakerFixtures.embedder().embedding(of: SpeakerFixtures.speech("en-teen-note"))
         for _ in 0..<15 { profile.learn(embedding) }
         return profile
@@ -56,7 +56,7 @@ struct VoiceCheckTests {
     private static let shortRemark = Task {
         let own = try SpeakerFixtures.speech("en-short-long-rushed")
         let remark = Array(try SpeakerFixtures.speech("en-teen-note").prefix(16_000))
-        var profile = VoiceProfile(modelVersion: SpeakerModel.version, createdAt: .now)
+        var profile = VoiceProfile()
         let embedding = try await SpeakerFixtures.embedder().embedding(of: own)
         for _ in 0..<15 { profile.learn(embedding) }
         let remarkStart = Duration.seconds(Double(own.count + 4_800 + 5_120) / 16_000)
@@ -80,7 +80,7 @@ struct VoiceCheckTests {
             await releaseTimer.wait()
         })
         let profile = try await Self.trustedProfile.value
-        let check = VoiceCheck(voice: OwnVoice(embedding: profile.trustedMean, store: VoiceProfileStore(accountDirectory: directory), startedAt: .now),
+        let check = VoiceCheck(voice: OwnVoice(embedding: profile.trustedMean, store: VoiceProfileStore(accountDirectory: directory), recording: UUID(), startedAt: .now),
                                   onFailure: { _, _ in failures.withLock { $0 += 1 } },
                                   watch: Self.mixedWatch(), clock: clock)
         await check.finish { _ in
@@ -147,7 +147,7 @@ struct VoiceCheckTests {
             await registered.open()
             await fireTimer.wait()
         })
-        let check = VoiceCheck(voice: OwnVoice(embedding: profile.trustedMean, store: store, startedAt: .now),
+        let check = VoiceCheck(voice: OwnVoice(embedding: profile.trustedMean, store: store, recording: UUID(), startedAt: .now),
                                onFailure: { _, _ in Issue.record("Unexpected failure") }, watch: watch, clock: clock)
         let fetched = OSAllocatedUnfairLock(initialState: 0)
         await check.finish { _ in
@@ -245,7 +245,7 @@ struct VoiceCheckTests {
             SpeakerPhrase(speaker: 0, text: "First.", words: [.zero ..< .milliseconds(split)]),
             SpeakerPhrase(speaker: 1, text: "Second.", words: [.milliseconds(split) ..< .milliseconds(end)]),
         ]
-        var check: VoiceCheck? = try VoiceCheck(voice: OwnVoice(embedding: before.trustedMean, store: store, startedAt: .now),
+        var check: VoiceCheck? = try VoiceCheck(voice: OwnVoice(embedding: before.trustedMean, store: store, recording: UUID(), startedAt: .now),
                                                onFailure: { _, _ in Issue.record("Unexpected failure") })
         weak let released = check
         check!.append(SpeakerFixtures.pcm16(samples))
@@ -268,7 +268,7 @@ struct VoiceCheckTests {
         let watch = VoiceWatch(modelURL: directory.appendingPathComponent("missing.mlmodelc"), ownVoice: profile.trustedMean)
         let caller = OSAllocatedUnfairLock<Task<VoiceCheckResult, any Error>?>(initialState: nil)
         let failures = OSAllocatedUnfairLock(initialState: 0)
-        let check = VoiceCheck(voice: OwnVoice(embedding: profile.trustedMean, store: VoiceProfileStore(accountDirectory: directory), startedAt: .now),
+        let check = VoiceCheck(voice: OwnVoice(embedding: profile.trustedMean, store: VoiceProfileStore(accountDirectory: directory), recording: UUID(), startedAt: .now),
                                onFailure: { _, _ in
             failures.withLock { $0 += 1 }
             caller.withLock { $0 }?.cancel()
@@ -300,7 +300,7 @@ struct VoiceCheckTests {
             await fireTimer.wait()
         })
         let profile = try await Self.trustedProfile.value
-        let check = VoiceCheck(voice: OwnVoice(embedding: profile.trustedMean, store: store, startedAt: .now), onFailure: { _, failure in
+        let check = VoiceCheck(voice: OwnVoice(embedding: profile.trustedMean, store: store, recording: UUID(), startedAt: .now), onFailure: { _, failure in
             if let error = failure as? VoiceFilterError { failures.withLock { $0.append(error) } }
         }, watch: Self.mixedWatch(), clock: clock)
         await check.finish { _ in
@@ -331,7 +331,7 @@ struct VoiceCheckTests {
         let failures = OSAllocatedUnfairLock(initialState: 0)
         let store = VoiceProfileStore(accountDirectory: directory)
         let profile = try await Self.trustedProfile.value
-        let check = VoiceCheck(voice: OwnVoice(embedding: profile.trustedMean, store: store, startedAt: .now),
+        let check = VoiceCheck(voice: OwnVoice(embedding: profile.trustedMean, store: store, recording: UUID(), startedAt: .now),
                                   onFailure: { _, _ in failures.withLock { $0 += 1 } },
                                   watch: Self.mixedWatch(),
                                   clock: VoiceCheckClock(now: { .now }, sleep: { _ in
@@ -361,7 +361,7 @@ struct VoiceCheckTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = VoiceProfileStore(accountDirectory: directory)
         let failures = OSAllocatedUnfairLock(initialState: 0)
-        let check = try VoiceCheck(voice: await store.voice(startedAt: .now),
+        let check = try VoiceCheck(voice: await store.voice(recording: UUID(), startedAt: .now),
                                   onFailure: { _, _ in failures.withLock { $0 += 1 } })
         check.append(SpeakerFixtures.pcm16(try SpeakerFixtures.speech("en-developer-message")))
         await check.finish { _ in throw VoiceFilterError.voicesUnavailable }
@@ -380,7 +380,7 @@ struct VoiceCheckTests {
         let store = VoiceProfileStore(accountDirectory: directory)
         let result = await VoiceCheck.filter(pcm16: Data(repeating: 0, count: 32_000), phrases: phrases,
                                             everyone: "Original transcript.", linesAreSpeakerTurns: true,
-                                            voice: OwnVoice(embedding: try await Self.trustedProfile.value.trustedMean, store: store, startedAt: .now),
+                                            voice: OwnVoice(embedding: try await Self.trustedProfile.value.trustedMean, store: store, recording: UUID(), startedAt: .now),
                                             onFailure: { _, _ in Issue.record("Unexpected failure") })
         #expect(result.text == "Original transcript." && result.everyone == "Original transcript.")
         #expect(result.outcome.path == .keptEveryone && result.outcome.droppedCount == 0)
@@ -395,7 +395,7 @@ struct VoiceCheckTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let fixture = try await Self.shortRemark.value
         let result = await VoiceCheck.filter(pcm16: fixture.pcm16, phrases: fixture.phrases, everyone: "Mine.\nOkay.",
-                                            linesAreSpeakerTurns: linesAreSpeakerTurns, voice: OwnVoice(embedding: fixture.profile.trustedMean, store: VoiceProfileStore(accountDirectory: directory), startedAt: .now),
+                                            linesAreSpeakerTurns: linesAreSpeakerTurns, voice: OwnVoice(embedding: fixture.profile.trustedMean, store: VoiceProfileStore(accountDirectory: directory), recording: UUID(), startedAt: .now),
                                             onFailure: { _, _ in Issue.record("Unexpected failure") })
         #expect(result.text == text && result.everyone == "Mine.\nOkay." && result.outcome.path == path)
         #expect(result.labelRequest == nil)
@@ -409,10 +409,10 @@ struct VoiceCheckTests {
         let other = try SpeakerFixtures.speech("en-teen-note")
         let embedder = try SpeakerFixtures.embedder()
         let embedding = try await embedder.embedding(of: own)
-        var profile = VoiceProfile(modelVersion: SpeakerModel.version, createdAt: .now)
+        var profile = VoiceProfile()
         for _ in 0..<15 { profile.learn(embedding) }
         let store = VoiceProfileStore(accountDirectory: directory)
-        let check = try VoiceCheck(voice: OwnVoice(embedding: profile.trustedMean, store: store, startedAt: .now),
+        let check = try VoiceCheck(voice: OwnVoice(embedding: profile.trustedMean, store: store, recording: UUID(), startedAt: .now),
                                   onFailure: { _, _ in Issue.record("Unexpected failure") })
         let pcm16 = SpeakerFixtures.pcm16(own + SpeakerFixtures.silence + other + SpeakerFixtures.silence)
         for offset in stride(from: 0, to: pcm16.count, by: 3_200) {
@@ -447,7 +447,7 @@ struct VoiceCheckTests {
         for unusable in [outdated, #"{"modelVersion":"\#(SpeakerModel.version)","embedding":{"values":[1,0]}}"#] {
             #expect(OwnVoice(try JSONDecoder().decode(OwnVoiceReference.self, from: Data(unusable.utf8))) == nil)
         }
-        #expect(VoiceProfile(modelVersion: SpeakerModel.version, createdAt: .now).reference == nil)
+        #expect(VoiceProfile().reference == nil)
     }
 
     @Test(.timeLimit(.minutes(1)), arguments: [
@@ -459,7 +459,7 @@ struct VoiceCheckTests {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = VoiceProfileStore(accountDirectory: directory)
-        var check: VoiceCheck? = try VoiceCheck(voice: await store.voice(startedAt: .now),
+        var check: VoiceCheck? = try VoiceCheck(voice: await store.voice(recording: UUID(), startedAt: .now),
                                                onFailure: { _, _ in Issue.record("Unexpected failure") })
         weak let released = check
         check!.append(SpeakerFixtures.pcm16(try SpeakerFixtures.speech("en-developer-message")))
@@ -487,7 +487,7 @@ struct VoiceCheckTests {
         let phrases = fixture.phrases
         let fetched = OSAllocatedUnfairLock(initialState: 0)
         let store = VoiceProfileStore(accountDirectory: directory)
-        var check: VoiceCheck? = try VoiceCheck(voice: OwnVoice(embedding: fixture.profile.trustedMean, store: store, startedAt: .now),
+        var check: VoiceCheck? = try VoiceCheck(voice: OwnVoice(embedding: fixture.profile.trustedMean, store: store, recording: UUID(), startedAt: .now),
                                                onFailure: { _, _ in Issue.record("Unexpected failure") })
         weak let released = check
         check!.append(fixture.pcm16)
@@ -521,7 +521,7 @@ struct VoiceCheckTests {
         for _ in 0..<15 { try await store.learn(embedding, startedAt: .now) }
         let before = try await store.profile()
         #expect(before.isTrusted)
-        var check: VoiceCheck? = try VoiceCheck(voice: OwnVoice(embedding: before.trustedMean, store: store, startedAt: .now),
+        var check: VoiceCheck? = try VoiceCheck(voice: OwnVoice(embedding: before.trustedMean, store: store, recording: UUID(), startedAt: .now),
                                                onFailure: { _, _ in Issue.record("Unexpected failure") })
         weak let released = check
         check!.append(SpeakerFixtures.pcm16(own))
@@ -541,7 +541,7 @@ struct VoiceCheckTests {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = VoiceProfileStore(accountDirectory: directory)
-        let check = try VoiceCheck(voice: OwnVoice(embedding: await Self.trustedProfile.value.trustedMean, store: store, startedAt: .now),
+        let check = try VoiceCheck(voice: OwnVoice(embedding: await Self.trustedProfile.value.trustedMean, store: store, recording: UUID(), startedAt: .now),
                                   onFailure: { _, _ in Issue.record("Unexpected failure") })
         check.append(Data(repeating: 0, count: (VoiceCheck.maximumSamples + 1) * 2))
         await check.finish { _ in
@@ -559,7 +559,7 @@ struct VoiceCheckTests {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = VoiceProfileStore(accountDirectory: directory)
-        var check: VoiceCheck? = try VoiceCheck(voice: await store.voice(startedAt: .now),
+        var check: VoiceCheck? = try VoiceCheck(voice: await store.voice(recording: UUID(), startedAt: .now),
                                                onFailure: { _, _ in Issue.record("Unexpected failure") })
         weak let released = check
         check!.append(SpeakerFixtures.pcm16(try SpeakerFixtures.speech("en-developer-message")))
@@ -585,7 +585,7 @@ struct VoiceCheckTests {
         func makeCheck() async throws -> (VoiceCheck, ModelLifetime) {
             let profile = try await Self.trustedProfile.value
             let watch = VoiceWatch(modelURL: try SpeakerFixtures.modelURL(), ownVoice: profile.trustedMean)
-            let check = VoiceCheck(voice: OwnVoice(embedding: profile.trustedMean, store: store, startedAt: .now), onFailure: { _, _ in }, watch: watch, clock: clock)
+            let check = VoiceCheck(voice: OwnVoice(embedding: profile.trustedMean, store: store, recording: UUID(), startedAt: .now), onFailure: { _, _ in }, watch: watch, clock: clock)
             check.append(try Self.mixedAudio())
             await check.finish { _ in
                 await requested.open()
@@ -620,7 +620,7 @@ struct VoiceCheckTests {
         let caller = OSAllocatedUnfairLock<Task<VoiceCheckResult, any Error>?>(initialState: nil)
         let store = VoiceProfileStore(accountDirectory: directory)
         let profile = try await Self.trustedProfile.value
-        let check = VoiceCheck(voice: OwnVoice(embedding: profile.trustedMean, store: store, startedAt: .now),
+        let check = VoiceCheck(voice: OwnVoice(embedding: profile.trustedMean, store: store, recording: UUID(), startedAt: .now),
                                onFailure: { _, _ in
             switch revocation {
             case .callerCancelled: caller.withLock { $0 }?.cancel()

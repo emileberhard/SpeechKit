@@ -111,10 +111,11 @@ speaker recognition require Apple frameworks. Hosted macOS tests and a
 generic iOS Release build cover the Apple platforms, and the same tests run in
 Swift's Linux image. `DictationLibrary`'s
 generated Xcode scheme includes its `SpeechKit` dependency, so unsigned iOS
-builds of it, `SpeakerRecognition` and `SpeechDetection` cover all products without
-maintaining another project. The package has no
-lockfile, and on Apple platforms no external dependencies. `.xcode-version`
-pins the Xcode for CI and `just`. Every push to `main` finishes its CI, because a release tag may name any pushed commit.
+builds of it, `VoiceLibrary` (with `SpeakerRecognition`) and `SpeechDetection` cover all products without
+maintaining another project. The package has no lockfile, and on Apple
+platforms no external dependencies. `.xcode-version` pins the Xcode for CI and
+`just`. Every push to `main` finishes its CI, because a release tag may name any
+pushed commit.
 
 On Linux, `URLSession` never answers a WebSocket upgrade, and packages built on
 SwiftNIO's own client drop the status and headers of a refused one, which the
@@ -378,6 +379,12 @@ versions multiple owners; placing it in the core would add its model to every
 consumer. A separate repository has no present benefit over a target. A new
 model discards the profile and relearns it from the user's recordings. See [speaker recognition](speaker-recognition.md)
 for model provenance, rules and calibration.
+
+`VoiceLibrary` joins that profile to `DictationLibrary`'s CloudKit zone, so neither
+product depends on the other. `SpeakerRecognition` owns merging and trust,
+`DictationLibrary` the record schema and transport, and `VoiceSync` the account
+check and conflict loop. [Sharing the voice](speaker-recognition.md#sharing-the-voice)
+has the contract.
 
 `VoiceCheck` owns the watch, label fetch, delivery race and post-delivery
 learning. Apps supply the added wait budget because their label transports

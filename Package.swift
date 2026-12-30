@@ -59,13 +59,16 @@ let excludedSources = ["Shared/Linux"]
 let excludedTests: [String] = []
 let appleOnlyProducts: [Product] = [
     .library(name: "DictationLibrary", targets: ["DictationLibrary"]),
-    .library(name: "SpeakerRecognition", targets: ["SpeakerRecognition"])
+    .library(name: "SpeakerRecognition", targets: ["SpeakerRecognition"]),
+    .library(name: "VoiceLibrary", targets: ["VoiceLibrary"])
 ]
 let appleOnlyTargets: [Target] = [
     .target(name: "SpeakerRecognition", dependencies: ["SpeechKit", "VoicePrints"], path: "SpeakerRecognition/Sources", resources: [.copy("Resources/SpeakerModel.mlmodelc"), .copy("Resources/Apache-2.0.txt"), .copy("Resources/NOTICE.md")], swiftSettings: swiftSettings),
     .testTarget(name: "SpeakerRecognitionTests", dependencies: ["SpeakerRecognition"], path: "SpeakerRecognition/Tests", resources: [.process("Fixtures")], swiftSettings: swiftSettings),
     .target(name: "DictationLibrary", dependencies: ["SpeechKit"], path: "DictationLibrary/Sources", swiftSettings: swiftSettings),
-    .testTarget(name: "DictationLibraryTests", dependencies: ["DictationLibrary"], path: "DictationLibrary/Tests", swiftSettings: swiftSettings)
+    .testTarget(name: "DictationLibraryTests", dependencies: ["DictationLibrary"], path: "DictationLibrary/Tests", swiftSettings: swiftSettings),
+    .target(name: "VoiceLibrary", dependencies: ["DictationLibrary", "SpeakerRecognition"], path: "VoiceLibrary/Sources", swiftSettings: swiftSettings),
+    .testTarget(name: "VoiceLibraryTests", dependencies: ["VoiceLibrary", "VoicePrints"], path: "VoiceLibrary/Tests", swiftSettings: swiftSettings)
 ]
 #endif
 

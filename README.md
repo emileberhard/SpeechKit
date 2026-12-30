@@ -19,7 +19,8 @@ Requires Swift 6.4, iOS 26, macOS 26 or Linux. Add this Swift package, pinned to
 ```
 
 Link `SpeechKit`, `DictationLibrary` for its archive, `SpeakerRecognition`
-for its on-device model and voice filtering, and `SpeechDetection` for its
+for its on-device model and voice filtering, `VoiceLibrary` to share the learned
+voice between a user's devices and apps through iCloud, and `SpeechDetection` for its
 on-device speech detector.
 On Linux, `SpeechKit` transcribes in batch and in realtime but does not record,
 and `SpeechDetection` and `VoicePrints` work as on Apple platforms. The other products need Apple

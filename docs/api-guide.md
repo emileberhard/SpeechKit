@@ -503,7 +503,8 @@ record, then its results, and restores unpaired results, listing them in
 
 CloudKit schema (additive): record types `DictationProfile`, `DictationCapture`,
 `DictationResultVersion` (fields `payload` ENCRYPTED BYTES, `contentHash`
-ENCRYPTED STRING) and `DictationOriginalChunk` (the same plus `asset` ASSET).
+ENCRYPTED STRING), `DictationOriginalChunk` (the same plus `asset` ASSET) and
+`DictationVoice` (field `voice` ENCRYPTED BYTES).
 `DictationLibrarySchema.schemaBootstrapRecords(assetDirectory:)` produces
 synthetic records for Development bootstrapping. Reading the dictionary queries
 `VocabularyEntry`, which needs its `recordName` index queryable in Production.
@@ -982,7 +983,7 @@ Add the `SpeakerRecognition` product only to targets that recognize speakers.
 and `[Range<Duration>]` word spans measured from the start of the audio.
 Adapters translate their wire formats before passing phrases to recognition.
 
-The live path takes the user's voice from `VoiceProfileStore.voice(startedAt:)`,
+The live path takes the user's voice from `VoiceProfileStore.voice(recording:startedAt:)`,
 creates `VoiceCheck(voice:onFailure:)`, appends
 16 kHz mono PCM16 during capture, then calls `finish(fetch:)` after all audio is
 admitted. The closure has type `@Sendable (PCM16Audio) async throws -> [SpeakerPhrase]`
@@ -1007,6 +1008,11 @@ labelled reply can only withhold learning: it requires at most one speaker and
 no dropped labels, and the recording must still pass the standalone coherence
 gate.
 
+An app with its own policy, such as one that accepts only a known voice, uses the
+model directly: `SpeakerEmbedder().embedding(of:)` turns 16 kHz mono samples into
+a `VoicePrint<SpeakerModel>`. Pass speech only, because silence and noise count as
+much as words. The app owns its reference prints and limits.
+
 `VoiceProfileStore(accountDirectory:)` owns the local file. Apps supply an
 isolated directory per account and call `retire()` before replacing its owner.
 `VoiceProfile.isTrusted` indicates a clear majority among up to 24 recent
@@ -1016,8 +1022,8 @@ eligible samples. Read the profile again to observe subsequent learning.
 `learn(from:)` teaches an untrusted profile from earlier recordings. Pass every
 finished recording that has words, wherever its audio is, once the library's
 index has caught up:
-`VoiceHistoryRecording(startedAt:finishedAt:transcripts:linesAreSpeakerTurns:pcm16:)`
-takes every unfiltered transcript of the recording and a closure that returns
+`VoiceHistoryRecording(id:startedAt:finishedAt:transcripts:linesAreSpeakerTurns:pcm16:)`
+takes the ID its live capture used, so a recording never counts twice, every unfiltered transcript of the recording and a closure that returns
 16 kHz mono PCM16 and may download. It returns `nil` when there is nothing to do,
 including for a trusted profile, and otherwise a `VoiceHistory` with `checked`,
 `learned` and `unavailable` counts. Leave out recordings from which a voice was
@@ -1025,6 +1031,19 @@ removed. While the profile is untrusted, call again now and then: the store
 decides when new or previously unavailable recordings justify another search.
 A profile learned by an earlier model is discarded when it is read, so this call
 is also what restores the user's voice after an update.
+
+The optional `VoiceLibrary` product shares the learned voice between the user's
+devices and apps through the shared iCloud library. Create
+`VoiceSync(containerIdentifier:accountIdentifier:profiles:)` with the account the
+store belongs to and call `sync(sharesSamples:)` before searching history, now
+and then while the app runs, and after forgetting. The closure answers whether
+the user shares dictations between apps; it is asked again right before a save,
+so answer from `DictationLibraryStore.verifiedProfile()` after a `refresh()` that
+succeeded, and check the app's own setting last. Without consent the call still carries Forget My Voice to
+iCloud and shares nothing. Search history only once `hasReadICloud` is true, or a
+voice forgotten on another device could be learned again. It throws `VoiceSyncError.accountChanged` when
+iCloud's account is another one. The container's Production schema needs the
+`DictationVoice` record type with the encrypted `voice` field.
 
 A process without the store, such as a keyboard extension, filters with
 `VoiceProfile.reference`: a `Codable` `OwnVoiceReference`, `nil` until the profile

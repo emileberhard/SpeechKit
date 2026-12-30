@@ -6,7 +6,9 @@ label-fetch closure and a failure reporter. An `OwnVoice` comes from the account
 `VoiceProfileStore`, and then teaches it, or from an `OwnVoiceReference` that a
 second process received, and then only filters.
 Apps own account identity, settings, synchronization, diagnostics, service
-protocols and storage of everyone's text. The profile never leaves its device.
+protocols and storage of everyone's text. The profile stays on its device unless
+the app adds `VoiceLibrary`, which shares it through the user's iCloud (see
+[Sharing the voice](#sharing-the-voice)).
 Failure, timeout and doubt preserve everyone's words.
 
 ## Sequence and lifetime
@@ -299,7 +301,9 @@ needs a recognized speaker in the recording before any words can be removed.
 
 Live learning requires words, no marked speaker change, at least five seconds
 of detected speech and no mixed-voice evidence. Multiple attributed speakers
-or dropped labels also veto learning. A coherent mismatch remains eligible.
+or dropped labels also veto learning. Once the profile is trusted, only samples
+that match its voice are learned, so a guest cannot take it over; Forget My Voice
+is the way out of a wrong one.
 
 A profile belongs to one model. A file from another model is discarded without
 decoding its samples, because prints of different models cannot be compared and
@@ -333,6 +337,38 @@ samples across devices, since every device reports the same source.
 and its model's version, 192 numbers. A keyboard extension receives it inside its
 snapshot and reads no profile file. `OwnVoice` refuses a reference from another
 model, so an update filters nothing until the app has relearned and published.
+
+## Sharing the voice
+
+`VoiceLibrary` depends on `SpeakerRecognition` and `DictationLibrary`, which stay
+independent of each other. `VoiceSync` keeps one encrypted CloudKit record per
+iCloud account, `DictationVoice/dictation-voice-v1`, in the dictation library's
+zone. The record holds the latest Forget My Voice and, per model version, at most
+24 samples with their recording's ID and start.
+
+- **One record, conditionally saved.** Forgetting and learning change the same
+  record, so a stale writer conflicts, reads the server's version and merges
+  again. The record is never deleted: a device that was offline would otherwise
+  bring a forgotten voice back. One record per device was rejected, because it
+  needs a query index, orphan cleanup and a separate forget record.
+- **Merging** takes the latest forget date, drops samples of recordings that
+  started before it, counts each recording once and keeps the newest 24. Samples
+  of other model versions pass through as plain numbers, so an app with an older
+  model still applies a forget to them.
+- **The shared voice is established.** Only a trusted profile shares, and only
+  samples that form a trusted voice on their own, so every reader agrees. Once iCloud holds a trusted voice, a device
+  adds only samples that match it, so a guest on one device cannot replace the
+  user everywhere. Predominance is not proof of identity; Forget My Voice is the
+  way out of a wrong voice.
+- **Beside dictation, never in it.** Nothing in capture, publication or
+  reclamation waits for a voice. A voice is saved only with a newer recording
+  than the shared one has, so idle devices settle; a full one at most daily.
+- **Its own field.** The samples are in `voice`, not `payload`, so archive readers
+  that request `payload` and `contentHash` do not download them. Archives ignore
+  the record type.
+
+Voices are derived data. Exports and reseeding leave them out, and any active
+device writes them again after a zone is recreated.
 
 ## Transport budget
 
