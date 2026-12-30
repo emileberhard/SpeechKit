@@ -177,7 +177,9 @@ import Testing
         updated.dictionary = ["Updated"]
         await cloud.setProfile(updated)
         await cloud.failProfile(true)
+        #expect(await store.verifiedProfile()?.profile == TestSupport.profile)
         #expect(try await store.refresh()?.profile == TestSupport.profile)
+        #expect(await store.verifiedProfile() == nil)
         #expect(try await sleeper.waitForRequests(1) == [.seconds(2)])
 
         await cloud.failProfile(false)

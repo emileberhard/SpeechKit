@@ -49,6 +49,29 @@ struct TranscriptionIntegrationTests {
         try await assertProvider(provider, providerName: "OpenAI", fixtures: fixtures)
     }
 
+    @Test func timedTranscriptsCarrySpeakersAndWordTimes() async throws {
+        try requireIntegrationEnabled()
+
+        let azure = AzureSpeechTranscriptionProvider(configuration: try .init(
+            access: IntegrationAccess.provider("azure"), model: .maiTranscribe25
+        ))
+        let elevenLabs = ElevenLabsTranscriptionProvider(configuration: .init(access: try IntegrationAccess.provider("elevenlabs")))
+        let pcm = try FixtureAudio.pcm16("clip3_sv_example.mp3", sampleRate: 16_000)
+        let request = TranscriptionRequest(
+            audio: try TranscriptionAudio(
+                data: PCM16WAVFile.data(pcmData: pcm, sampleRate: 16_000), fileName: "fixture.wav", mimeType: "audio/wav", fileExtension: "wav"
+            ),
+            languageHints: ["sv"], customVocabulary: customVocabulary
+        )
+        let end = Duration.seconds(Double(pcm.count) / 32_000 + 0.5)
+        for transcript in [try await azure.transcribeTimed(request), try await elevenLabs.transcribeTimed(request)] {
+            #expect(transcript.result.text.lowercased().contains("stockholm"))
+            #expect(transcript.turns.allSatisfy { $0.speaker != nil && !$0.words.isEmpty && $0.range.upperBound <= end })
+            #expect(transcript.turns.flatMap(\.words).map(\.text).joined(separator: " ").split(separator: " ")
+                == transcript.result.text.split(whereSeparator: \.isWhitespace))
+        }
+    }
+
     @Test func assemblyAITranscriptionFixtures() async throws {
         try requireIntegrationEnabled()
 

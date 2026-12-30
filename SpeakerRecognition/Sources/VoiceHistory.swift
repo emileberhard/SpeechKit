@@ -4,14 +4,16 @@ import VoicePrints
 nonisolated public struct VoiceHistoryRecording: Sendable {
     private static let longest: TimeInterval = 120
 
+    let id: UUID
     let startedAt: Date
     let isEligible: Bool
     let pcm16: @Sendable () async throws -> Data
 
-    public init(startedAt: Date, finishedAt: Date, transcripts: [String], linesAreSpeakerTurns: Bool,
+    public init(id: UUID, startedAt: Date, finishedAt: Date, transcripts: [String], linesAreSpeakerTurns: Bool,
                 pcm16: @escaping @Sendable () async throws -> Data) {
         let shortest = TimeInterval(VoiceRecording.minimumLearningSamples) / TimeInterval(SpeakerEmbedder.sampleRate)
         let voices = transcripts.map { TranscriptVoices($0, linesAreSpeakerTurns: linesAreSpeakerTurns) }
+        self.id = id
         self.startedAt = startedAt
         self.pcm16 = pcm16
         isEligible = (shortest...Self.longest).contains(finishedAt.timeIntervalSince(startedAt))
@@ -20,14 +22,9 @@ nonisolated public struct VoiceHistoryRecording: Sendable {
 }
 
 nonisolated public struct VoiceHistory: Sendable {
-    struct Sample: Sendable {
-        let embedding: VoicePrint<SpeakerModel>
-        let startedAt: Date
-    }
-
     private static let recordingLimit = 100
 
-    private(set) var samples: [Sample] = []
+    private(set) var samples: [VoiceSample] = []
     public private(set) var checked = 0
     public private(set) var unavailable = 0
     public var learned: Int { samples.count }
@@ -35,7 +32,7 @@ nonisolated public struct VoiceHistory: Sendable {
 
     @concurrent static func search(_ recordings: [VoiceHistoryRecording], isCurrent: @Sendable (Date) -> Bool) async throws -> VoiceHistory {
         var history = VoiceHistory()
-        let embedder = try SpeakerEmbedder(modelURL: try SpeakerEmbedder.requireModelURL())
+        let embedder = try SpeakerEmbedder()
         for recording in recordings.sorted(by: { $0.startedAt > $1.startedAt }).prefix(recordingLimit)
         where history.samples.count < VoiceProfile.capacity && isCurrent(recording.startedAt) {
             try Task.checkCancellation()
@@ -53,7 +50,7 @@ nonisolated public struct VoiceHistory: Sendable {
             var listener = VoiceListener(embedder: embedder, ownVoice: nil)
             try await listener.append(pcm)
             if let embedding = try await listener.finish().learningSample {
-                history.samples.insert(Sample(embedding: embedding, startedAt: recording.startedAt), at: 0)
+                history.samples.insert(VoiceSample(recording: recording.id, startedAt: recording.startedAt, embedding: embedding), at: 0)
             }
         }
         return history

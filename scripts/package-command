@@ -1,0 +1,23 @@
+#!/bin/bash
+set -euo pipefail
+
+archive=${1:?usage: scripts/package-command ARCHIVE.tar.gz}
+root=$(cd "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+build=(swift build --package-path "$root" --scratch-path "$work/build" -c release --product speechkit --jobs 4)
+[[ $(uname) == Linux ]] && build+=(--static-swift-stdlib -Xlinker -s)
+"${build[@]}"
+products=$("${build[@]}" --show-bin-path)
+mkdir "$work/speechkit"
+cp -R "$products/speechkit" "$products"/SpeechKit_SpeechDetection.* "$root/LICENSE" "$work/speechkit"
+tar -czf "$archive" -C "$work" speechkit
+rm -rf "$work/build" "$work/speechkit"
+
+mkdir "$work/bin"
+tar -xzf "$archive" -C "$work"
+ln -s ../speechkit/speechkit "$work/bin/speechkit"
+"$work/bin/speechkit" --help > /dev/null
+"$work/bin/speechkit" detect < "$root/SpeechDetection/Tests/Fixtures/speech.s16le" > "$work/speech"
+grep -q '"speech":0\.9' "$work/speech" || { echo "speechkit heard no speech in the fixture." >&2; exit 1; }

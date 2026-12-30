@@ -222,6 +222,10 @@ public actor DictationLibraryStore {
 
     public nonisolated func accountSession() -> DictationAccountSession? { accountState.withLock { $0.session } }
     public func profileState() -> DictationProfileState { profile }
+    public func verifiedProfile() -> DictationProfileSnapshot? {
+        guard profileFetched, case .ready(let snapshot) = profile, snapshot.accountIdentifier == session?.accountIdentifier else { return nil }
+        return snapshot
+    }
     public func confirmedSession() -> DictationAccountSession? { confirmed ? session : nil }
 
     public func accountEvents() -> AsyncStream<DictationAccountSession?> {

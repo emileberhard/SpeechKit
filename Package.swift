@@ -48,6 +48,7 @@ let excludedTests = [
     "Transcription/RealtimeTranscriptionIntegrationTests.swift",
     "Transcription/StreamingHTTPBodyTests.swift",
     "Transcription/StreamingHTTPUploadTests.swift",
+    "Transcription/TimedTranscriptTests.swift",
     "Transcription/TranscriptionIntegrationTests.swift"
 ]
 let appleOnlyProducts: [Product] = []
@@ -58,13 +59,16 @@ let excludedSources = ["Shared/Linux"]
 let excludedTests: [String] = []
 let appleOnlyProducts: [Product] = [
     .library(name: "DictationLibrary", targets: ["DictationLibrary"]),
-    .library(name: "SpeakerRecognition", targets: ["SpeakerRecognition"])
+    .library(name: "SpeakerRecognition", targets: ["SpeakerRecognition"]),
+    .library(name: "VoiceLibrary", targets: ["VoiceLibrary"])
 ]
 let appleOnlyTargets: [Target] = [
     .target(name: "SpeakerRecognition", dependencies: ["SpeechKit", "VoicePrints"], path: "SpeakerRecognition/Sources", resources: [.copy("Resources/SpeakerModel.mlmodelc"), .copy("Resources/Apache-2.0.txt"), .copy("Resources/NOTICE.md")], swiftSettings: swiftSettings),
     .testTarget(name: "SpeakerRecognitionTests", dependencies: ["SpeakerRecognition"], path: "SpeakerRecognition/Tests", resources: [.process("Fixtures")], swiftSettings: swiftSettings),
     .target(name: "DictationLibrary", dependencies: ["SpeechKit"], path: "DictationLibrary/Sources", swiftSettings: swiftSettings),
-    .testTarget(name: "DictationLibraryTests", dependencies: ["DictationLibrary"], path: "DictationLibrary/Tests", swiftSettings: swiftSettings)
+    .testTarget(name: "DictationLibraryTests", dependencies: ["DictationLibrary"], path: "DictationLibrary/Tests", swiftSettings: swiftSettings),
+    .target(name: "VoiceLibrary", dependencies: ["DictationLibrary", "SpeakerRecognition"], path: "VoiceLibrary/Sources", swiftSettings: swiftSettings),
+    .testTarget(name: "VoiceLibraryTests", dependencies: ["VoiceLibrary", "VoicePrints"], path: "VoiceLibrary/Tests", swiftSettings: swiftSettings)
 ]
 #endif
 
@@ -77,10 +81,13 @@ let package = Package(
     products: [
         .library(name: "SpeechKit", targets: ["SpeechKit"]),
         .library(name: "SpeechDetection", targets: ["SpeechDetection"]),
-        .library(name: "VoicePrints", targets: ["VoicePrints"])
+        .library(name: "VoicePrints", targets: ["VoicePrints"]),
+        .executable(name: "speechkit", targets: ["SpeechKitCommand"])
     ] + appleOnlyProducts,
     dependencies: networking.packages,
     targets: [
+        .executableTarget(name: "SpeechKitCommand", dependencies: ["SpeechKit", "SpeechDetection"], path: "SpeechKitCommand/Sources", swiftSettings: swiftSettings),
+        .testTarget(name: "SpeechKitCommandTests", dependencies: ["SpeechKitCommand"], path: "SpeechKitCommand/Tests", swiftSettings: swiftSettings),
         .target(name: "SpeechDetection", path: "SpeechDetection/Sources", resources: [.copy("Resources/SileroVAD.weights"), .copy("Resources/NOTICE.md")], swiftSettings: swiftSettings),
         .testTarget(name: "SpeechDetectionTests", dependencies: ["SpeechDetection"], path: "SpeechDetection/Tests", resources: [.process("Fixtures")], swiftSettings: swiftSettings),
         .target(name: "VoicePrints", path: "VoicePrints/Sources", swiftSettings: swiftSettings),
