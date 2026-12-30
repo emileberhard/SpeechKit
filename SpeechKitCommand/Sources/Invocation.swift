@@ -29,6 +29,8 @@ enum Invocation: Equatable {
          turns: [{speaker, start, end, text, words: [{text, start, end}]}]}
         Times are seconds from the start of the file. A speaker's number holds within
         one run only. language and speaker are left out when the provider names none.
+        Words the provider gives no times for are only in the top-level text. A span
+        without sound, such as one past the end, gives empty text and a warning.
           --language CODE    the spoken language, such as sv; detected by default
           --term TEXT        a name or word to listen for; repeat for more
           --start SECONDS    where in the file to begin

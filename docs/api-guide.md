@@ -884,7 +884,7 @@ SPEECHKIT_BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter Re
 `transcribeTimed` on `AzureSpeechTranscriptionProvider` and
 `ElevenLabsTranscriptionProvider` returns the text with speakers and word times.
 Use it for files. It waits up to five minutes for an answer and repeats a request
-the provider refused as busy:
+answered with a busy or server error, which a provider may bill twice:
 
 ```swift
 let transcript = try await provider.transcribeTimed(request)
@@ -894,9 +894,11 @@ for turn in transcript.turns {
 }
 ```
 
-A speaker number identifies a voice within one request only. Speaker, words and
-their times can be missing; `result.text` is always the whole transcript. With
-ElevenLabs a turn ends when the speaker changes, so one voice gives one long turn.
+A speaker number identifies a voice within one request only. Speaker and words can
+be missing. ElevenLabs words without times are left out of `words`, and a turn with
+no timed word is left out of `turns`; only `result.text` is always the whole
+transcript. With ElevenLabs a turn ends when the speaker changes, so one voice
+gives one long turn.
 
 ## The speechkit command
 

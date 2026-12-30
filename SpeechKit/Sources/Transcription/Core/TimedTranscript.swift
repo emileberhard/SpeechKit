@@ -29,7 +29,7 @@ enum FileTranscription {
             guard [408, 429, 500, 502, 503, 504].contains(response.statusCode), retries < maximumRetries else {
                 return (data, response)
             }
-            let requested = response.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init)
+            let requested = response.value(forHTTPHeaderField: "Retry-After").map { Double($0) ?? .infinity }
             let wait = max(0, requested ?? Double(1 << retries) * .random(in: 0.5...1.5))
             guard wait <= longestWait else { return (data, response) }
             retries += 1

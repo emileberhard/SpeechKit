@@ -31,6 +31,15 @@ struct Transcript: Encodable {
     let turns: [Turn]
     let warnings: [String]
 
+    init(silentSpanOf file: String, provider: TranscribeOptions.Provider) {
+        self.provider = provider
+        model = nil
+        language = nil
+        text = ""
+        turns = []
+        warnings = ["\(file) has no sound in that span"]
+    }
+
     init(_ transcript: TimedTranscript, provider: TranscribeOptions.Provider, startingAt start: Double) {
         func seconds(_ time: Duration) -> Double {
             ((start + time / .seconds(1)) * 1_000).rounded() / 1_000
@@ -62,9 +71,11 @@ extension TranscribeOptions {
 
     func transcript(environment: [String: String]) async throws -> Transcript {
         let access = SpeechProviderAccess.router(try Self.router(environment))
+        let sound = try decodedAudio()
+        guard !sound.isEmpty else { return Transcript(silentSpanOf: file, provider: provider) }
         let request = TranscriptionRequest(
             audio: try TranscriptionAudio(
-                data: PCM16WAVFile.data(pcmData: decodedAudio(), sampleRate: Self.sampleRate),
+                data: PCM16WAVFile.data(pcmData: sound, sampleRate: Self.sampleRate),
                 fileName: "audio.wav", mimeType: "audio/wav", fileExtension: "wav"
             ),
             languageHints: language.map { [$0] } ?? [], customVocabulary: terms
@@ -91,13 +102,12 @@ extension TranscribeOptions {
         ffmpeg.executableURL = URL(filePath: "/usr/bin/env")
         ffmpeg.arguments = ["ffmpeg", "-v", "error", "-nostdin", "-ss", String(start)]
             + (duration.map { ["-t", String($0)] } ?? [])
-            + ["-i", file, "-map", "0:a:0", "-ac", "1", "-ar", String(Self.sampleRate), "-f", "s16le", "pipe:1"]
+            + ["-i", file, "-map", "0:a:0", "-ac", "1", "-af", "aresample=\(Self.sampleRate):first_pts=0", "-f", "s16le", "pipe:1"]
         ffmpeg.standardOutput = output
         try ffmpeg.run()
         let audio = try output.fileHandleForReading.readToEnd() ?? Data()
         ffmpeg.waitUntilExit()
         guard ffmpeg.terminationStatus == 0 else { throw CommandFailure("ffmpeg could not read \(file)") }
-        guard !audio.isEmpty else { throw CommandFailure("\(file) has no sound in that span") }
         return audio
     }
 }

@@ -43,6 +43,18 @@ extension ProviderHTTPTests {
         #expect(request.timeoutInterval == 300)
     }
 
+    @Test func scribeWordsWithoutTimesStayInTheWholeText() async throws {
+        let reply = Data(#"{"text":"Ett två. Tre","words":[{"text":"Ett","start":1,"end":1.5,"type":"word","speaker_id":"a"},{"text":" ","type":"spacing"},{"text":"två.","start":null,"end":null,"type":"word","speaker_id":"a"},{"text":"Tre","type":"word","speaker_id":"b"}]}"#.utf8)
+        respond { request, _ in Self.response(for: request, body: reply) }
+        let transcript = try await ElevenLabsTranscriptionProvider(configuration: .init(access: routerAccess()))
+            .transcribeTimed(Self.transcriptionRequest(fileExtension: "wav"))
+        #expect(transcript.result.text == "Ett två. Tre")
+        #expect(transcript.turns == [.init(
+            speaker: 0, range: .seconds(1)..<Duration.milliseconds(1_500), text: "Ett två.",
+            words: [.init(text: "Ett", range: .seconds(1)..<Duration.milliseconds(1_500))]
+        )])
+    }
+
     @Test func aBusyProviderIsAskedAgainWhenItSaysSo() async throws {
         respond { request, attempt in
             attempt < 3
@@ -54,7 +66,7 @@ extension ProviderHTTPTests {
         #expect(requests.count == 3)
     }
 
-    @Test(arguments: [(400, "0", 1), (503, "3600", 1), (503, "0", 5)])
+    @Test(arguments: [(400, "0", 1), (503, "3600", 1), (503, "Fri, 01 Jan 2100 00:00:00 GMT", 1), (503, "0", 5)])
     func givingUpKeepsTheProvidersAnswer(statusCode: Int, retryAfter: String, attempts: Int) async throws {
         respond { request, _ in Self.response(for: request, statusCode: statusCode, headers: ["Retry-After": retryAfter]) }
         let provider = try ElevenLabsTranscriptionProvider(configuration: .init(access: routerAccess()))

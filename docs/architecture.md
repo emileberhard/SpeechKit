@@ -309,7 +309,8 @@ treat providers alike.
 Nobody waits at a keyboard for a file, so these requests allow five minutes for an
 answer. An hour of audio took 14 s with Azure on 2026-12-30, and ten minutes took
 10 s with ElevenLabs. A status that says the provider is busy or failed is retried
-four times, after `Retry-After` when present and not above a minute.
+four times, after `Retry-After` when present and not above a minute; a date there ends
+the attempts. A request whose connection drops is not sent again.
 
 `speechkit` is an executable target on top of the libraries, with no dependency of
 its own. Two commands with a few options did not justify an argument parser that
