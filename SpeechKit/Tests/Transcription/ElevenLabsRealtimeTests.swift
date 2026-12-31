@@ -1,11 +1,13 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import SpeechKit
 
 struct ElevenLabsRealtimeTests {
     @Test func buildsRealtimeWebSocketRequest() throws {
         let session = ElevenLabsRealtimeSession(configuration: try .init(
-            access: .testRouter(), keyterms: [" SpeechKit ", "Stockholm", ""], languageHints: [" sv-SE ", "sv"], sampleRate: 24_000, includeTimestamps: false
+            access: .testRouter(), keyterms: [" SpeechKit ", "Stockholm", ""], languageHints: [" sv-SE ", "sv"], sampleRate: 24_000,
+            includeTimestamps: false, vadSilenceThreshold: .milliseconds(600)
         ))
 
         let request = try session.webSocketRequest()
@@ -18,7 +20,7 @@ struct ElevenLabsRealtimeTests {
             .init(name: "include_timestamps", value: "false"),
             .init(name: "audio_format", value: "pcm_24000"),
             .init(name: "commit_strategy", value: "vad"),
-            .init(name: "vad_silence_threshold_secs", value: "3.0"),
+            .init(name: "vad_silence_threshold_secs", value: "0.6"),
             .init(name: "vad_threshold", value: "0.4"),
             .init(name: "min_speech_duration_ms", value: "100"),
             .init(name: "min_silence_duration_ms", value: "100"),
@@ -82,11 +84,25 @@ struct ElevenLabsRealtimeTests {
     }
 
     @Test func finalizesOnTheTimestampedCommitWhenTimestampsAreRequested() throws {
-        var decoder = ElevenLabsRealtimeDecoder(includesTimestamps: true)
+        let times = Mutex<[Range<Duration>]>([])
+        let config = try ElevenLabsRealtimeSessionConfiguration(access: .testRouter(), includeTimestamps: false) { words in
+            times.withLock { $0.append(contentsOf: words.map(\.range)) }
+        }
+        let request = try ElevenLabsRealtimeSession(configuration: config).webSocketRequest()
+        #expect(request.queryValue("include_timestamps") == "true")
+        #expect(request.queryValue("vad_silence_threshold_secs") == "3.0")
+        var decoder = ElevenLabsRealtimeDecoder(includesTimestamps: config.includeTimestamps, onTimedWords: config.onTimedWords)
         #expect(try decoder.decode(json: #"{"message_type":"committed_transcript","text":"hi"}"#) == .committed("hi"))
         #expect(try decoder.decode(
             json: #"{"message_type":"committed_transcript_with_timestamps","text":"hi","language_code":"sv","words":null}"#
         ) == .finalized())
+        #expect(try decoder.decode(json: #"""
+            {"message_type":"committed_transcript_with_timestamps","words":[
+                {"type":"spacing","text":" ","start":1,"end":2},
+                {"type":"word","text":"hi","start":2,"end":2.5}
+            ]}
+            """#) == .finalized())
+        #expect(times.withLock { $0 } == [Duration.seconds(2)..<Duration.milliseconds(2500)])
     }
 
     @Test func surfacesServerErrors() {

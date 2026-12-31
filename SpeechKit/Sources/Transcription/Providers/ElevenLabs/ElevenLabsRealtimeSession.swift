@@ -13,8 +13,9 @@ public actor ElevenLabsRealtimeSession: RealtimeTranscriptionSession {
 
     public init(configuration: ElevenLabsRealtimeSessionConfiguration) {
         self.configuration = configuration
+        let decoder = ElevenLabsRealtimeDecoder(includesTimestamps: configuration.includeTimestamps, onTimedWords: configuration.onTimedWords)
         connection = RealtimeWebSocketConnection(provider: "ElevenLabs realtime", access: configuration.access,
-                                                 decoder: ElevenLabsRealtimeDecoder(includesTimestamps: configuration.includeTimestamps), pingInterval: .seconds(20))
+                                                 decoder: decoder, pingInterval: .seconds(20))
     }
 
     public func connectTranscription() async throws -> AsyncThrowingStream<RealtimeTranscriptionEvent, Error> {
@@ -51,7 +52,7 @@ public actor ElevenLabsRealtimeSession: RealtimeTranscriptionSession {
             URLQueryItem(name: "include_timestamps", value: configuration.includeTimestamps ? "true" : "false"),
             URLQueryItem(name: "audio_format", value: "pcm_\(sampleRate)"),
             URLQueryItem(name: "commit_strategy", value: configuration.commitStrategy.rawValue),
-            URLQueryItem(name: "vad_silence_threshold_secs", value: "3.0"),
+            URLQueryItem(name: "vad_silence_threshold_secs", value: String(configuration.vadSilenceThreshold / .seconds(1))),
             URLQueryItem(name: "vad_threshold", value: "0.4"),
             URLQueryItem(name: "min_speech_duration_ms", value: "100"),
             URLQueryItem(name: "min_silence_duration_ms", value: "100"),

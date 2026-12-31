@@ -10,6 +10,12 @@ on an app remembering to free uploaded audio.
 Provider adapters encode each API and define the finalization contract.
 One WebSocket connection implementation owns readiness, transport failures and
 shutdown. Each connection starts with fresh transcript and commit state.
+The ElevenLabs adapter exposes the VAD pause duration and timed words to the
+capture owner. The service can omit whole passages from otherwise successful
+commits. A single word count cannot distinguish that from pauses. Word times
+give callers a way to check against their meter without retaining audio here
+or adding a second speech detector. Automatic commit boundaries and word
+times are estimates, so keep the recording until the caller accepts the text.
 An OpenAI transcription failure ends the stream even if a final commit is
 outstanding.
 `SpeechProviderAccess` and the shared URLSession factory own authorization and

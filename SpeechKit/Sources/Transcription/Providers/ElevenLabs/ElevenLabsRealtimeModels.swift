@@ -18,6 +18,8 @@ public struct ElevenLabsRealtimeSessionConfiguration: Sendable {
     public let sampleRate: Int
     public let includeTimestamps: Bool
     public let commitStrategy: ElevenLabsRealtimeCommitStrategy
+    public let vadSilenceThreshold: Duration
+    let onTimedWords: (@Sendable ([TimedTranscript.Word]) -> Void)?
 
     public init(
         access: SpeechProviderAccess,
@@ -25,16 +27,23 @@ public struct ElevenLabsRealtimeSessionConfiguration: Sendable {
         languageHints: [String] = [],
         sampleRate: Int = 16_000,
         includeTimestamps: Bool = true,
-        commitStrategy: ElevenLabsRealtimeCommitStrategy = .vad
+        commitStrategy: ElevenLabsRealtimeCommitStrategy = .vad,
+        vadSilenceThreshold: Duration = .seconds(3),
+        onTimedWords: (@Sendable ([TimedTranscript.Word]) -> Void)? = nil
     ) throws {
         guard sampleRate > 0 else {
             throw SpeechKitError.invalidConfiguration("ElevenLabs realtime sample rate must be > 0")
         }
+        guard vadSilenceThreshold > .zero else {
+            throw SpeechKitError.invalidConfiguration("ElevenLabs realtime vadSilenceThreshold must be positive")
+        }
+        self.vadSilenceThreshold = vadSilenceThreshold
+        self.onTimedWords = onTimedWords
         self.sampleRate = sampleRate
         self.access = access
         self.keyterms = try Self.keytermLimits.validated(keyterms)
         self.languageHints = distinctBaseLanguageCodes(from: languageHints)
-        self.includeTimestamps = includeTimestamps
+        self.includeTimestamps = includeTimestamps || onTimedWords != nil
         self.commitStrategy = commitStrategy
     }
 
@@ -90,9 +99,11 @@ struct ElevenLabsRealtimeDecoder: RealtimeEventDecoder {
         let text: String?
         let error: String?
         let message: String?
+        let words: [ElevenLabsTranscriptionProvider.TimedResponse.Token]?
     }
 
     let includesTimestamps: Bool
+    var onTimedWords: (@Sendable ([TimedTranscript.Word]) -> Void)?
 
     func decode(_ message: Data) throws -> [RealtimeServerEvent] {
         let message = try JSONDecoder().decode(Message.self, from: message)
@@ -107,6 +118,7 @@ struct ElevenLabsRealtimeDecoder: RealtimeEventDecoder {
             let commit = RealtimeServerEvent.transcription(.committedTranscript(text))
             return includesTimestamps ? [commit] : [commit, .transcription(.finalizationCompleted)]
         case "committed_transcript_with_timestamps":
+            onTimedWords?(message.words?.compactMap(\.word) ?? [])
             return [.transcription(.finalizationCompleted)]
         default:
             let details = message.error ?? message.message ?? "Unknown error"

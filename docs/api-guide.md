@@ -721,7 +721,7 @@ do {
 - `GeminiTranscribeProviderConfiguration(access:modelID:mode:)`
 - `MAIRealtimeSessionConfiguration(access:language:modelID:)`
 - `GeminiRealtimeSessionConfiguration(access:modelID:customVocabulary:languageHints:mode:)`
-- `ElevenLabsRealtimeSessionConfiguration(access:keyterms:languageHints:sampleRate:includeTimestamps:commitStrategy:)`
+- `ElevenLabsRealtimeSessionConfiguration(access:keyterms:languageHints:sampleRate:includeTimestamps:commitStrategy:vadSilenceThreshold:onTimedWords:)`
 - `OpenAIRealtimeSessionConfiguration(access:modelID:customVocabulary:languageHints:sampleRate:turnDetection:transcriptionDelay:noiseReduction:)`
 
 ## Provider-Neutral Realtime Sessions
@@ -793,6 +793,14 @@ let session = ElevenLabsRealtimeSession(configuration: try .init(
 One language hint pins ElevenLabs' `language_code`. With several ordered hints,
 SpeechKit leaves automatic detection enabled and sends a compact, dynamically
 generated language context as `previous_text` on the first audio chunk only.
+
+With `commitStrategy: .vad`, `vadSilenceThreshold` defaults to three seconds.
+A shorter threshold such as `.milliseconds(600)` can separate languages at
+natural pauses. It also creates more automatic commits, including near stop.
+Supplying `onTimedWords` enables timestamps. It receives each commit’s timed
+words in stream time before finalization, omitting spacing and untimed tokens.
+Keep the callback short. A caller can compare the ranges against captured
+speech and retry the saved recording when a passage has no matching words.
 
 ### AssemblyAI
 
